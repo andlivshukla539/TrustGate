@@ -1,0 +1,119 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    scroll-padding-top: 5rem;
+  }
+  body {
+    @apply bg-desk font-sans text-ink antialiased;
+  }
+  ::selection {
+    @apply bg-marker text-ink;
+  }
+  :focus-visible {
+    @apply outline outline-2 outline-offset-2 outline-gate;
+  }
+}
+
+@layer components {
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-full bg-gate px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-gate-deep disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn-ghost {
+    @apply inline-flex items-center justify-center gap-2 rounded-full border border-ink/20 px-5 py-2.5 text-sm font-semibold text-ink transition-colors hover:border-ink hover:bg-sheet disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .panel {
+    @apply rounded-panel border border-rule bg-sheet;
+  }
+}
+
+/* Faint dot grid, used behind the hero only. */
+.dots {
+  background-image: radial-gradient(rgba(17, 19, 26, 0.1) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+/* Rendered page image + threat overlays.
+   Overlays are positioned in percentages of the PDF page, so they stay exact
+   when the image is scaled down by the layout. */
+.page-wrap {
+  position: relative;
+  display: block;
+  width: 100%;
+}
+.page-wrap img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.threat-span {
+  position: absolute;
+  border: 1.5px solid #d42a1a;
+  background: rgba(212, 42, 26, 0.14);
+  border-radius: 2px;
+  animation: flagPulse 1.8s ease-in-out infinite;
+}
+.threat-span.quarantined {
+  background-image: repeating-linear-gradient(
+    45deg,
+    rgba(212, 42, 26, 0.35) 0 4px,
+    transparent 4px 8px
+  );
+}
+.scanline {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: rgba(43, 59, 255, 0.55);
+  animation: scan 3s linear infinite;
+}
+
+@keyframes flagPulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(212, 42, 26, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(212, 42, 26, 0);
+  }
+}
+@keyframes scan {
+  from {
+    top: 0;
+  }
+  to {
+    top: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* The page responds to the layer chosen in the hero or the bottom rail.
+   Unlayered on purpose, so these win over the base styles. */
+body {
+  transition: background-color 0.4s;
+}
+html[data-layer='parser'] body {
+  background-color: #e3e8fb;
+}
+html[data-layer='parser'] :is(h2, h3, .panel) {
+  outline: 1px dashed rgba(43, 59, 255, 0.5);
+  outline-offset: 4px;
+}
+html[data-layer='gate'] .panel {
+  outline: 1px solid rgba(11, 138, 95, 0.4);
+  outline-offset: 4px;
+}
