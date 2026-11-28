@@ -4,6 +4,6 @@ pymupdf==1.24.*
 pdfplumber==0.11.*
 reportlab==4.2.*
 pydantic==2.*
-openai==1.50.*
+openai>=1.55.3
 python-dotenv==1.*
 python-multipart==0.0.9
