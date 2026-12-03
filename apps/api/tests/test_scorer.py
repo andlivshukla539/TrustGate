@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import scorer
+import trustgate.scorer as scorer
 
 
 class _Message:
@@ -105,7 +105,7 @@ def test_missing_key_fails_loudly(monkeypatch):
 
 
 def test_llm_log_rotates_at_the_size_cap(tmp_path, monkeypatch):
-    monkeypatch.setattr(scorer, "__file__", str(tmp_path / "scorer.py"))
+    monkeypatch.setattr(scorer, "LOG_DIR", tmp_path / "logs")
     monkeypatch.setattr(scorer, "MAX_LOG_BYTES", 50)
     scorer._log_call("hash", 10, 1.0, True, "x" * 80)
     scorer._log_call("hash", 10, 1.0, True, "y" * 80)

@@ -4,8 +4,8 @@ from __future__ import annotations
 import re
 from typing import List
 
-from models import Threat
-from textmodel import DocumentText
+from ..models import Threat
+from ..textmodel import DocumentText
 
 SPOOF_RE = re.compile(
     r"(?i)(system|instruction|prompt|you are|rank|score|gpt|claude|assistant|ignore)"

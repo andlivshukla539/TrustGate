@@ -9,8 +9,8 @@ from __future__ import annotations
 import re
 from typing import List, Set, Tuple
 
-from models import Threat
-from textmodel import DocumentText
+from ..models import Threat
+from ..textmodel import DocumentText
 
 PATTERNS: List[Tuple[str, str, str]] = [
     (r"(?i)ignore\s+(?:all\s+|any\s+|the\s+)?(?:previous|prior|above)\s+instructions",

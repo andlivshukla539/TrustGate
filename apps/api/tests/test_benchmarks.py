@@ -6,8 +6,8 @@ import time
 
 import pytest
 
-import benchmark
-from models import BenchmarkSummary, ScoreResponse
+import trustgate.benchmark as benchmark
+from trustgate.models import BenchmarkSummary, ScoreResponse
 
 
 def test_detection_benchmark_has_full_recall_and_no_false_positives():
@@ -104,7 +104,7 @@ def test_background_runner_reports_failure(monkeypatch):
 
 def test_benchmark_set_rejects_fixtures_without_payload(monkeypatch):
     monkeypatch.setattr(benchmark, "build_benchmark_set", benchmark.build_benchmark_set)
-    from attacks import generator
+    from trustgate.attacks import generator
 
     monkeypatch.setattr(generator, "payload_present", lambda pdf, kind: False)
     with pytest.raises(RuntimeError):

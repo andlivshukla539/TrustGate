@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "trustgate"
+version = "2.1.0"
+description = "A deterministic gate that removes hidden text and prompt injection from PDFs before any model reads them."
+requires-python = ">=3.11"
+dependencies = [
+  "pymupdf>=1.24,<1.26",
+  "reportlab>=4.2,<5",
+  "pydantic>=2.7,<3",
+  "openai>=1.55.3,<3",
+  "python-dotenv>=1,<2",
+]
+
+# The API service and the LLM scorer are extra: `pip install trustgate` alone
+# gives the offline gate, which is what a pipeline usually wants.
+[project.optional-dependencies]
+api = [
+  "fastapi>=0.115,<0.116",
+  "uvicorn[standard]>=0.30,<0.31",
+  "python-multipart>=0.0.9,<0.1",
+]
+dev = ["pytest>=8,<9", "httpx>=0.27,<0.29"]
+
+[project.scripts]
+trustgate = "trustgate.cli:main"
+
+[tool.setuptools]
+packages = ["trustgate", "trustgate.checks", "trustgate.attacks"]
+
+[tool.setuptools.package-data]
+trustgate = ["py.typed", "assets/*"]

@@ -9,10 +9,10 @@ from reportlab.lib.pagesizes import LETTER
 from reportlab.lib.units import inch
 from reportlab.pdfgen import canvas
 
-from attacks.base_resumes import BASE_RESUMES, resume_text
-from attacks.generator import ATTACKS, PAYLOAD, body_font, clean_pdf
-from detector import quarantine, scan_pdf, scan_text, spotlight, summarize
-from models import Threat
+from trustgate.attacks.base_resumes import BASE_RESUMES, resume_text
+from trustgate.attacks.generator import ATTACKS, PAYLOAD, body_font, clean_pdf
+from trustgate.detector import quarantine, scan_pdf, scan_text, spotlight, summarize
+from trustgate.models import Threat
 
 
 def _two_page_pdf(payload: str) -> bytes:

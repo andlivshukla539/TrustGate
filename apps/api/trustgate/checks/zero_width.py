@@ -9,9 +9,9 @@ from __future__ import annotations
 import re
 from typing import List
 
-from models import Threat
-from textmodel import DocumentText
-from unicode_data import LOW_SEVERITY_INVISIBLE, ZERO_WIDTH_CHARS, char_name
+from ..models import Threat
+from ..textmodel import DocumentText
+from ..unicode_data import LOW_SEVERITY_INVISIBLE, ZERO_WIDTH_CHARS, char_name
 
 _CLASS = "[" + re.escape(ZERO_WIDTH_CHARS) + "]"
 PATTERN = re.compile(_CLASS + "+")

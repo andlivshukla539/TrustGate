@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-import models
+import trustgate.models as models
 
 TS_PATH = Path(__file__).resolve().parents[3] / "packages" / "shared-types" / "index.ts"
 

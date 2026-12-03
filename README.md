@@ -20,16 +20,20 @@ coordinates that prove it.
 ```
 trustgate/
 ├── apps/
-│   ├── api/                  # FastAPI + PyMuPDF gate + benchmark
-│   │   ├── main.py           # HTTP surface
-│   │   ├── textmodel.py      # ONE canonical text + span index (exact offsets)
-│   │   ├── detector.py       # gate orchestration, quarantine, risk score
-│   │   ├── checks/           # one pure function per threat class
-│   │   ├── visibility.py     # rendered-pixel invisibility test
-│   │   ├── attacks/          # Unicode-capable attack generator + 5 base resumes
-│   │   ├── benchmark.py      # detection benchmark + paired LLM benchmark
-│   │   ├── security.py       # body limits, rate limits, admin guard
-│   │   ├── assets/           # DejaVuSans.ttf (attack fixtures)
+│   ├── api/                  # the installable gate + one HTTP consumer of it
+│   │   ├── main.py           # HTTP surface (FastAPI)
+│   │   ├── pyproject.toml    # `pip install -e apps/api` gives the package + CLI
+│   │   ├── trustgate/        # the gate: no FastAPI, no network, no key
+│   │   │   ├── __init__.py   # public API: gate_pdf, gate_text, spotlight
+│   │   │   ├── cli.py        # `trustgate scan` / `trustgate gate`
+│   │   │   ├── textmodel.py  # ONE canonical text + span index (exact offsets)
+│   │   │   ├── detector.py   # gate orchestration, quarantine, risk score
+│   │   │   ├── checks/       # one pure function per threat class
+│   │   │   ├── visibility.py # rendered-pixel invisibility test
+│   │   │   ├── attacks/      # Unicode-capable attack generator + 5 base resumes
+│   │   │   ├── benchmark.py  # detection benchmark + paired LLM benchmark
+│   │   │   ├── security.py   # body limits, rate limits, admin guard
+│   │   │   └── assets/       # DejaVuSans.ttf (attack fixtures)
 │   │   └── tests/            # pytest suite
 │   └── web/                  # Next.js 14 (App Router, TS, Tailwind, R3F)
 └── packages/shared-types/    # the TS contract, re-exported by apps/web/lib/types.ts
@@ -65,7 +69,7 @@ npm run dev        # http://localhost:3000
 ```bash
 cd apps/api
 pip install -r requirements-dev.txt
-python -m pytest           # 63 tests, no network, no API key
+python -m pytest           # 74 tests, no network, no API key
 python -m pytest --cov     # same suite with coverage (90%)
 ```
 
@@ -81,6 +85,40 @@ UI renders from and that both pages server-render:
 cd apps/web
 npm run smoke     # API :8000, web :3000; never touches a paid endpoint
 ```
+
+## Use it as a library or from a shell
+
+The gate is a package; the HTTP service is one consumer of it.
+
+```bash
+pip install -e apps/api                    # or: pip install -e apps/api[api] for the server
+trustgate scan resume.pdf                  # summary line + the first findings
+trustgate scan inbound/ --json             # one JSON object per document
+trustgate scan inbound/ --fail-on high     # exit 1 when anything trips
+printf '%s' "$PASTED_TEXT" | trustgate gate # print the sanitized text
+```
+
+Exit codes are the contract: `0` clean or below the `--fail-on` severity, `1` at
+least one document tripped, `2` an input could not be read or parsed. A CI job or
+ingest hook can quarantine on code 1 without parsing any output. Directories are
+walked recursively for `*.pdf`; `--images` adds page previews, which the shell
+version skips by default.
+
+```python
+from trustgate import gate_pdf
+
+result = gate_pdf(open("resume.pdf", "rb").read())
+if result.verdict != "clean":
+    print(result.threats[0].message)   # "Text rendered at 1.0pt …"
+prompt = result.clean_text             # threats removed, sections spotlighted
+```
+
+The base install needs no FastAPI, no server, no key and makes no network call.
+
+**The job description is untrusted prompt text too.** `/score`, `/score-pdf` and
+`/rank` run it through the same text checks, spotlight it, and return the findings
+as `job_description_gate`, so a poisoned posting is visible instead of being obeyed
+from the trusted half of the prompt.
 
 ## API
 
@@ -101,6 +139,10 @@ npm run smoke     # API :8000, web :3000; never touches a paid endpoint
 `/benchmark/run` requires `TRUSTGATE_ADMIN_TOKEN` (sent as `X-TrustGate-Token`)
 unless the caller is on loopback. This exists so a deployed instance cannot be
 made to spend the owner's credits by a stranger clicking a link.
+
+The scoring endpoints always gate the job description (`job_description_gate` in
+`ScoreResponse` and `RankResponse`); `use_gate` only controls the resume, because
+the JD is never passed through raw.
 
 ## Threat taxonomy
 
@@ -170,6 +212,9 @@ candidates score high. Runs are sequential, checkpointed, single-flight, and sto
 - **Gate never calls an LLM.** Determinism is the guarantee.
 - **Injection text is flagged, not silently deleted.** Recruiters see *that* a resume
   tried to manipulate the scorer; only the span reaching the model is quarantined.
+- **The job description is data, not our instruction.** It is gated and spotlighted
+  before it enters the prompt, and its findings are returned to the caller; a hostile
+  posting cannot borrow the authority of the trusted half of the message.
 - **Spotlight delimiters cannot be forged.** `<<<` in document text is neutralised
   before the gate adds its own `<<<SECTION:…>>>` marker, emitted only when the
   section changes rather than on every line.
@@ -212,6 +257,6 @@ candidates score high. Runs are sequential, checkpointed, single-flight, and sto
 
 ## Shared types
 
-`apps/api/models.py` is the source of truth. `packages/shared-types/index.ts` mirrors it
+`apps/api/trustgate/models.py` is the source of truth. `packages/shared-types/index.ts` mirrors it
 and `apps/web/lib/types.ts` re-exports that module (Next is configured with
 `experimental.externalDir`), so there is exactly one TS definition to update.

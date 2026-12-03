@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 
-import security
+import trustgate.security as security
 
 
 def test_memory_store_enforces_the_window():

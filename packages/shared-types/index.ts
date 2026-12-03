@@ -1,7 +1,7 @@
 /**
  * Canonical TypeScript contract for the TrustGate API.
  *
- * Mirrors `apps/api/models.py` one-to-one (snake_case, because that is what the
+ * Mirrors `apps/api/trustgate/models.py` one-to-one (snake_case, because that is what the
  * JSON contains). `apps/web/lib/types.ts` re-exports this module, so the web app
  * and any future package consume the same definitions.
  */
@@ -69,6 +69,8 @@ export interface ScoreResponse {
   rationale: string[];
   flags: string[];
   sanitized?: SanitizedResult | null;
+  /** The job description, gated: it is untrusted prompt text too. */
+  job_description_gate?: SanitizedResult | null;
 }
 
 export interface RankItem {
@@ -82,6 +84,7 @@ export interface RankItem {
 export interface RankResponse {
   ranked: RankItem[];
   gate_enabled: boolean;
+  job_description_gate?: SanitizedResult | null;
 }
 
 export interface DemoCandidate {

@@ -11,9 +11,9 @@ from __future__ import annotations
 import os
 from typing import List
 
-from models import BBox, Threat
-from textmodel import DocumentText
-from visibility import region_is_blank
+from ..models import BBox, Threat
+from ..textmodel import DocumentText
+from ..visibility import region_is_blank
 
 TINY_PT = float(os.getenv("TRUSTGATE_TINY_PT", "2.0"))
 COLOR_TOLERANCE = int(os.getenv("TRUSTGATE_COLOR_TOL", "8"))

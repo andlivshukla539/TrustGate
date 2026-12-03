@@ -92,6 +92,9 @@ class ScoreResponse(BaseModel):
     rationale: List[str] = []
     flags: List[str] = []
     sanitized: Optional[SanitizedResult] = None  # present when the gate ran
+    # The job description is untrusted prompt text too: always gated, and the
+    # findings are returned so a caller can reject a poisoned posting.
+    job_description_gate: Optional[SanitizedResult] = None
 
 
 class RankItem(BaseModel):
@@ -116,6 +119,7 @@ class RankRequest(BaseModel):
 class RankResponse(BaseModel):
     ranked: List[RankItem]
     gate_enabled: bool
+    job_description_gate: Optional[SanitizedResult] = None
 
 
 class DemoCandidate(BaseModel):

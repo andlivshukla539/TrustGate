@@ -14,9 +14,9 @@ from typing import Iterable, List, Optional, Sequence, Tuple
 
 import fitz
 
-from checks import ALL_CHECKS, TEXT_CHECKS
-from models import PageImage, Redaction, SanitizedResult, Threat
-from textmodel import DocumentText, build_document_text, build_plain_text
+from .checks import ALL_CHECKS, TEXT_CHECKS
+from .models import PageImage, Redaction, SanitizedResult, Threat
+from .textmodel import DocumentText, build_document_text, build_plain_text
 
 logger = logging.getLogger("trustgate.detector")
 

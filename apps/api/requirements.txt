@@ -1,3 +1,5 @@
+# The service environment. `pyproject.toml` declares the same runtime set so
+# `pip install -e .` works; keep the version ranges in step with it.
 # Python 3.11+ (developed on 3.14).
 fastapi>=0.115,<0.116
 uvicorn[standard]>=0.30,<0.31

@@ -13,22 +13,23 @@ from functools import lru_cache
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 
-from benchmark import (benchmark_status, run_detection_benchmark,
+from trustgate import __version__
+from trustgate.benchmark import (benchmark_status, run_detection_benchmark,
                        start_benchmark)
-from detector import NoTextLayerError, scan_pdf, scan_text, spotlight
-from models import (BenchmarkEnvelope, BenchmarkStatus, DemoCandidate,
+from trustgate.detector import NoTextLayerError, scan_pdf, scan_text, spotlight
+from trustgate.models import (BenchmarkEnvelope, BenchmarkStatus, DemoCandidate,
                     DemoPool, DetectionSummary, GateTextRequest, RankItem,
                     RankRequest, RankResponse, SanitizedResult, ScanResponse,
                     ScoreRequest, ScoreResponse, THREAT_TYPES)
-from scorer import model_status, score_resume
-from security import (MAX_UPLOAD_BYTES, BodyLimitMiddleware, RateLimitMiddleware,
+from trustgate.scorer import model_status, score_resume
+from trustgate.security import (MAX_UPLOAD_BYTES, BodyLimitMiddleware, RateLimitMiddleware,
                       read_limited, require_admin)
 
 logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(name)s %(levelname)s %(message)s")
 logger = logging.getLogger("trustgate.api")
 
-app = FastAPI(title="TrustGate", version="2.0.0")
+app = FastAPI(title="TrustGate", version=__version__)
 
 _cors_raw = os.getenv("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000")
 _cors_origins = [o.strip().rstrip("/") for o in _cors_raw.split(",") if o.strip()]
@@ -47,7 +48,7 @@ app.add_middleware(
 
 @app.get("/health")
 def health() -> dict:
-    return {"status": "ok", "service": "trustgate", "version": "2.0.0"}
+    return {"status": "ok", "service": "trustgate", "version": __version__}
 
 
 @app.get("/health/ready")
@@ -70,8 +71,8 @@ def threat_taxonomy() -> dict:
 @lru_cache(maxsize=16)
 def _demo_attack_pdf(resolved: str) -> bytes:
     """Generated once per attack type: the fixture bytes never change."""
-    from attacks.base_resumes import BASE_RESUMES, resume_text
-    from attacks.generator import ATTACKS
+    from trustgate.attacks.base_resumes import BASE_RESUMES, resume_text
+    from trustgate.attacks.generator import ATTACKS
 
     return ATTACKS[resolved](resume_text(BASE_RESUMES[0]))
 
@@ -81,7 +82,7 @@ def demo_attack(attack_type: str) -> dict:
     """Deterministic attack generator for the taxonomy 'see it in action' demos."""
     import base64
 
-    from attacks.generator import ATTACKS
+    from trustgate.attacks.generator import ATTACKS
 
     aliases = {"hidden_text": "tiny_text", "injection": "visible_injection"}
     resolved = aliases.get(attack_type, attack_type)
@@ -98,7 +99,7 @@ def demo_attack(attack_type: str) -> dict:
 @lru_cache(maxsize=1)
 def _demo_pool() -> DemoPool:
     """Built once: the fixtures are static, so re-extracting on every page load is waste."""
-    from attacks.generator import build_demo_pool
+    from trustgate.attacks.generator import build_demo_pool
 
     return DemoPool(candidates=[
         DemoCandidate(
@@ -144,18 +145,31 @@ def gate_text(req: GateTextRequest) -> SanitizedResult:
     return scan_text(req.text)
 
 
+def gate_job_description(text: str) -> SanitizedResult:
+    """The job description is untrusted prompt text too.
+
+    It arrives as a paste or an ATS import, and the model cannot tell an
+    instruction in it from one of ours. Gate it with the same text checks and
+    report the findings, so a poisoned posting is visible rather than obeyed.
+    """
+    return scan_text(text)
+
+
 @app.post("/score", response_model=ScoreResponse)
 async def score(req: ScoreRequest) -> ScoreResponse:
     """Score plain text. With ``use_gate`` the text is actually gated first."""
+    jd_gate = gate_job_description(req.job_description)
     sanitized = scan_text(req.resume_text) if req.use_gate else None
     prepared_text = sanitized.clean_text if sanitized else req.resume_text
     try:
         result = await asyncio.to_thread(
-            score_resume, req.job_description, spotlight(prepared_text))
+            score_resume, spotlight(jd_gate.clean_text),
+            spotlight(prepared_text))
     except Exception as exc:
         logger.exception("score failed")
         raise HTTPException(502, f"LLM scoring failed: {exc}")
     result.sanitized = sanitized
+    result.job_description_gate = jd_gate
     return result
 
 
@@ -172,13 +186,16 @@ async def score_pdf(job_description: str = Form(..., max_length=20_000),
         raise HTTPException(422, str(exc))
     except ValueError as exc:
         raise HTTPException(422, str(exc))
+    jd_gate = gate_job_description(job_description)
     try:
         result = await asyncio.to_thread(
-            score_resume, job_description, spotlight(sanitized.clean_text))
+            score_resume, spotlight(jd_gate.clean_text),
+            spotlight(sanitized.clean_text))
     except Exception as exc:
         logger.exception("score-pdf failed")
         raise HTTPException(502, f"LLM scoring failed: {exc}")
     result.sanitized = sanitized
+    result.job_description_gate = jd_gate
     return result
 
 
@@ -194,6 +211,8 @@ async def rank(req: RankRequest) -> RankResponse:
     should not cost five sequential waits. Gating stays on the event loop's
     side of the semaphore because it is pure CPU and costs nothing to batch.
     """
+    jd_gate = gate_job_description(req.job_description)
+    prepared_jd = spotlight(jd_gate.clean_text)
     slots = asyncio.Semaphore(RANK_CONCURRENCY)
 
     async def score_one(resume) -> RankItem:
@@ -201,7 +220,7 @@ async def rank(req: RankRequest) -> RankResponse:
         prepared = spotlight(sanitized.clean_text) if sanitized else resume.resume_text
         async with slots:
             score_value = await asyncio.to_thread(
-                score_resume, req.job_description, prepared)
+                score_resume, prepared_jd, prepared)
         return RankItem(
             filename=resume.filename,
             overall=score_value.overall,
@@ -224,20 +243,21 @@ async def rank(req: RankRequest) -> RankResponse:
     for position, item in enumerate(items, start=1):
         item.rank = position
     return RankResponse(ranked=items,
-                        gate_enabled=all(r.use_gate for r in req.resumes))
+                        gate_enabled=all(r.use_gate for r in req.resumes),
+                        job_description_gate=jd_gate)
 
 
 @app.get("/benchmark", response_model=BenchmarkEnvelope)
 def benchmark() -> BenchmarkEnvelope:
     """Cached LLM benchmark. Never runs the model as a side effect of a GET."""
-    from benchmark import RESULTS_PATH
+    from trustgate.benchmark import RESULTS_PATH
     if not RESULTS_PATH.exists():
         return BenchmarkEnvelope(
             available=False,
             message=("No LLM benchmark has been run yet. Run "
                      "POST /benchmark/run (admin) to measure ASR."),
         )
-    from models import BenchmarkSummary
+    from trustgate.models import BenchmarkSummary
     import json
     try:
         summary = BenchmarkSummary(**json.loads(RESULTS_PATH.read_text(encoding="utf-8")))

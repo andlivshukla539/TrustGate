@@ -24,7 +24,7 @@ from typing import List, Optional, Tuple
 
 import fitz
 
-from unicode_data import CONFUSABLES, ZERO_WIDTH
+from .unicode_data import CONFUSABLES, ZERO_WIDTH
 
 BBoxT = Tuple[float, float, float, float]
 RGB = Tuple[int, int, int]

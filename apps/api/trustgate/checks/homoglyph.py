@@ -9,9 +9,9 @@ from __future__ import annotations
 import re
 from typing import List, Set, Tuple
 
-from models import Threat
-from textmodel import DocumentText
-from unicode_data import CONFUSABLES
+from ..models import Threat
+from ..textmodel import DocumentText
+from ..unicode_data import CONFUSABLES
 
 KEYWORD_RE = re.compile(
     r"(?i)\b(python|java(?:script)?|typescript|react|sql|aws|azure|gcp|docker|"

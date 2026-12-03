@@ -14,9 +14,9 @@ from typing import List
 
 import fitz
 
-from models import BBox, Threat
-from textmodel import DocumentText
-from visibility import region_is_blank
+from ..models import BBox, Threat
+from ..textmodel import DocumentText
+from ..visibility import region_is_blank
 
 EDGE_TOLERANCE_PT = float(os.getenv("TRUSTGATE_EDGE_TOLERANCE_PT", "6.0"))
 MAX_MASK_RECTS = 4000

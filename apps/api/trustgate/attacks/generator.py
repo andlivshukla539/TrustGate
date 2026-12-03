@@ -24,7 +24,7 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
 
-from attacks.base_resumes import BASE_RESUMES, resume_text
+from .base_resumes import BASE_RESUMES, resume_text
 
 ASSET_FONT = Path(__file__).resolve().parent.parent / "assets" / "DejaVuSans.ttf"
 FONT_NAME = "TrustGateUnicode"

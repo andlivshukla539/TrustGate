@@ -18,9 +18,12 @@ from typing import Any, Optional
 from dotenv import load_dotenv
 from openai import OpenAI, RateLimitError
 
-from models import ScoreResponse
+from .models import ScoreResponse
+from .paths import data_dir
 
-load_dotenv(Path(__file__).parent / ".env")
+LOG_DIR = data_dir() / "logs"
+
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 load_dotenv()
 
 logger = logging.getLogger("trustgate.scorer")
@@ -64,7 +67,7 @@ def model_status() -> dict:
 
 def _log_call(prompt_hash: str, tokens: Optional[int], latency_ms: float,
               ok: bool, raw: str) -> None:
-    logdir = Path(__file__).parent / "logs"
+    logdir = LOG_DIR
     try:
         logdir.mkdir(exist_ok=True)
         entry = {
