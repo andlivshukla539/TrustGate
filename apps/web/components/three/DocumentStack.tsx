@@ -89,7 +89,7 @@ function build() {
   p.fillText('Print layer', M, 48);
   p.fillStyle = INK;
   p.font = `700 44px ${SANS}`;
-  p.fillText('Priya Raman', M, 130);
+  p.fillText('Andliv Shukla', M, 130);
   p.fillStyle = GRAPHITE;
   p.font = `400 22px ${SANS}`;
   p.fillText('Backend engineer, Pune', M, 168);
@@ -126,7 +126,7 @@ function build() {
   t.fillText('Text layer: what a parser extracts', M, 48);
   t.font = `500 19px ${MONO}`;
   t.fillStyle = INK;
-  t.fillText('Priya Raman', M, 130);
+  t.fillText('Andliv Shukla', M, 130);
   t.fillStyle = GRAPHITE;
   t.fillText('Backend engineer, Pune', M, 168);
   t.fillStyle = INK;
@@ -171,8 +171,8 @@ function build() {
   m.fillText('Metadata layer', M, 48);
   m.font = `500 19px ${MONO}`;
   m.fillStyle = INK;
-  m.fillText('Title: Priya Raman resume', M, 130);
-  m.fillText('Author: Priya Raman', M, 170);
+  m.fillText('Title: Andliv Shukla resume', M, 130);
+  m.fillText('Author: Andliv Shukla', M, 170);
   m.fillText('Creator: Word', M, 210);
   m.fillText('Producer:', M, 250);
   const mx = M + m.measureText('Producer: ').width;

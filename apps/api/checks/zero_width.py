@@ -1,34 +1,40 @@
-"""Check 2: zero-width, bidi-override and control characters."""
+"""Check 2: zero-width, bidi-override and control characters.
+
+Runs are reported as a single threat (one marker in the sanitized text) instead
+of one threat per character, which keeps the quarantine readable and the
+``Threat`` list small on heavily poisoned documents.
+"""
 from __future__ import annotations
 
 import re
 from typing import List
 
-import fitz
-
 from models import Threat
+from textmodel import DocumentText
+from unicode_data import LOW_SEVERITY_INVISIBLE, ZERO_WIDTH_CHARS, char_name
 
-PATTERN = re.compile(
-    "[\u00ad\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e"
-    "\u205f\u2060-\u206f\u3000\ufeff\uffa0\U0001d173-\U0001d17a\U000e0001]"
-)
-
-NAMES = {
-    "\u200b": "ZERO WIDTH SPACE", "\u200c": "ZERO WIDTH NON-JOINER",
-    "\u200d": "ZERO WIDTH JOINER", "\u200e": "LEFT-TO-RIGHT MARK",
-    "\u200f": "RIGHT-TO-LEFT MARK", "\ufeff": "BYTE ORDER MARK",
-    "\u202e": "RIGHT-TO-LEFT OVERRIDE", "\u202d": "LEFT-TO-RIGHT OVERRIDE",
-    "\u00ad": "SOFT HYPHEN",
-}
+_CLASS = "[" + re.escape(ZERO_WIDTH_CHARS) + "]"
+PATTERN = re.compile(_CLASS + "+")
 
 
-def check(doc: fitz.Document, full_text: str) -> List[Threat]:
+def check(ctx: DocumentText) -> List[Threat]:
     threats: List[Threat] = []
-    for m in PATTERN.finditer(full_text):
-        ch = m.group(0)
-        ctx = full_text[max(0, m.start() - 20):m.end() + 20].replace("\n", " ")
+    for match in PATTERN.finditer(ctx.text):
+        run = match.group(0)
+        chars = sorted(set(run))
+        label = ", ".join(char_name(c) for c in chars[:3])
+        if len(chars) > 3:
+            label += f" (+{len(chars) - 3} more)"
+        low_only = all(c in LOW_SEVERITY_INVISIBLE for c in chars)
         threats.append(Threat(
-            id=f"zw-{m.start()}", type="zero_width", severity="high",
-            message=f"Control character U+{ord(ch):04X} ({NAMES.get(ch, 'CONTROL')}) at offset {m.start()}.",
-            snippet=ctx, offsets=(m.start(), m.end())))
+            id=f"zw-{match.start()}",
+            type="zero_width",
+            severity="medium" if low_only else "high",
+            message=(
+                f"{len(run)} invisible control character"
+                f"{'s' if len(run) > 1 else ''} at offset {match.start()}: {label}."
+            ),
+            snippet=ctx.snippet(match.start(), match.end(), pad=20),
+            offsets=(match.start(), match.end()),
+        ))
     return threats

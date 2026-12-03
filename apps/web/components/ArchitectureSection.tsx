@@ -59,9 +59,9 @@ const GATE_RULES = [
 ];
 const SCORER_RULES = [
   'The system prompt declares resume content untrusted data',
-  'Temperature 0 and a strict JSON schema for output',
+  'Strict JSON output, clamped scores and a hard request timeout',
   'Markers are data; the model is told never to obey them',
-  'Synchronous pipeline, no queues. PDFs parse in milliseconds',
+  'Synchronous pipeline, no queues. The gate averages a few milliseconds',
 ];
 
 export default function ArchitectureSection() {

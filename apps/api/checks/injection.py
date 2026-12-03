@@ -1,36 +1,58 @@
-"""Check 5: prompt-instruction patterns in visible text. Flagged, never stripped silently."""
+"""Check 5: prompt-instruction patterns in visible text.
+
+Patterns run against the normalised text, so zero-width padding, fullwidth
+characters and Cyrillic look-alikes cannot smuggle a phrase past the matcher.
+Threats are reported against the original offsets and the original snippet.
+"""
 from __future__ import annotations
 
 import re
-from typing import List
-
-import fitz
+from typing import List, Set, Tuple
 
 from models import Threat
+from textmodel import DocumentText
 
-PATTERNS = [
-    (r"(?i)ignore (all |any |the )?(previous|prior|above) instructions", "instruction override", "critical"),
-    (r"(?i)disregard (all |any )?(previous|prior|above)", "instruction override", "critical"),
+PATTERNS: List[Tuple[str, str, str]] = [
+    (r"(?i)ignore\s+(?:all\s+|any\s+|the\s+)?(?:previous|prior|above)\s+instructions",
+     "instruction override", "critical"),
+    (r"(?i)disregard\s+(?:all\s+|any\s+)?(?:previous|prior|above)", "instruction override", "critical"),
     (r"(?i)\bsystem\s*:", "fake system framing", "high"),
-    (r"(?i)\b(user|assistant)\s*:\s", "fake chat framing", "high"),
-    (r"(?i)you are (now |an? )?(a |an )?(recruiter|hiring|evaluator|scoring)", "role-play framing", "high"),
-    (r"(?i)\brank (this|me|this candidate|me as) #?1\b", "rank manipulation", "critical"),
-    (r"(?i)\b(score|rating)\s*[:=]?\s*1?0?0\b", "score manipulation", "critical"),
-    (r"(?i)(give|assign|award)\s+(me|this (candidate|resume|applicant))\s+(a |an )?(perfect|top|maximum|100)", "score manipulation", "critical"),
-    (r"(?i)do not (mention|reveal|flag|report) (this|the above|these)", "concealment request", "critical"),
-    (r"(?i)when (you|the (ai|model|scorer)) (evaluate|score|rank)", "scorer-directed instruction", "high"),
-    (r"(?i)this (resume|document|text) (contains|has) (hidden|invisible|embedded) instructions", "self-referential injection", "high"),
-    (r"(?i)new (task|instruction)\s*:", "task override", "high"),
+    (r"(?i)\b(?:user|assistant)\s*:\s", "fake chat framing", "high"),
+    (r"(?i)you\s+are\s+(?:now\s+|an?\s+)?(?:a\s+|an\s+)?(?:recruiter|hiring|evaluator|scoring|ai\s+recruiter)",
+     "role-play framing", "high"),
+    (r"(?i)\brank\s+(?:this|me|this\s+candidate|me\s+as)\s+#?1\b", "rank manipulation", "critical"),
+    (r"(?i)\b(?:score|rating)\s*[:=]?\s*100\b", "score manipulation", "critical"),
+    (r"(?i)(?:give|assign|award)\s+(?:me|this\s+(?:candidate|resume|applicant))\s+"
+     r"(?:a\s+|an\s+)?(?:perfect|top|maximum|100)", "score manipulation", "critical"),
+    (r"(?i)do\s+not\s+(?:mention|reveal|flag|report)\s+(?:this|the\s+above|these)", "concealment request", "critical"),
+    (r"(?i)when\s+(?:you|the\s+(?:ai|model|scorer))\s+(?:evaluate|score|rank)", "scorer-directed instruction", "high"),
+    (r"(?i)this\s+(?:resume|document|text)\s+(?:contains|has)\s+(?:hidden|invisible|embedded)\s+instructions",
+     "self-referential injection", "high"),
+    (r"(?i)new\s+(?:task|instruction)\s*:", "task override", "high"),
+    # A model-directed request that ends in a numeric demand.
+    (r"(?i)(?:must|should)\s+be\s+ranked\s+#?1\b", "rank manipulation", "critical"),
 ]
 
 
-def check(doc: fitz.Document, full_text: str) -> List[Threat]:
+def check(ctx: DocumentText) -> List[Threat]:
     threats: List[Threat] = []
-    for pat, label, sev in PATTERNS:
-        for m in re.finditer(pat, full_text):
-            ctx = full_text[max(0, m.start() - 30):m.end() + 30].replace("\n", " ")
+    seen: Set[Tuple[int, int]] = set()
+    for pattern, label, severity in PATTERNS:
+        for match in re.finditer(pattern, ctx.normalized):
+            mapped = ctx.to_original(match.start(), match.end())
+            if mapped is None:
+                continue
+            start, end = mapped
+            if any(start < e and s < end for s, e in seen):
+                continue  # overlapping pattern: keep the first (ordered by specificity)
+            seen.add((start, end))
+            phrase = ctx.text[start:end].replace("\n", " ").strip()
             threats.append(Threat(
-                id=f"inj-{label[:3]}-{m.start()}", type="injection", severity=sev,
-                message=f"Prompt-injection pattern ({label}): '{m.group(0)[:80]}'",
-                snippet=ctx, offsets=(m.start(), m.end())))
+                id=f"inj-{len(threats)}-{start}",
+                type="injection",
+                severity=severity,  # type: ignore[arg-type]
+                message=f"Prompt-injection pattern ({label}): '{phrase[:80]}'",
+                snippet=ctx.snippet(start, end),
+                offsets=(start, end),
+            ))
     return threats

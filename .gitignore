@@ -9,16 +9,22 @@ venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
 
 # Node / Next.js
 node_modules/
 .next/
 out/
 npm-debug.log*
+*.tsbuildinfo
 
-# Runtime logs & partial benchmark checkpoints
+# Runtime logs & benchmark artifacts (regenerate rather than commit stale numbers)
 apps/api/logs/
 apps/api/benchmark_checkpoint.json
+apps/api/benchmark_results.json
+apps/api/benchmark_detection.json
 
 # OS
 .DS_Store

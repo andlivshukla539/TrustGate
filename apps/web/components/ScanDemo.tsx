@@ -6,47 +6,124 @@ import ScanTimeline from './ScanTimeline';
 import ScoreGauge from './ScoreGauge';
 import SectionHead from './SectionHead';
 import ThreatBadge from './ThreatBadge';
-import { scanPdf, scorePdf } from '@/lib/api';
+import { getDemoAttack, pdfFileFromBase64, scanPdf, scorePdf } from '@/lib/api';
 import { JD } from '@/lib/demo';
 import type { ScanResponse, ScoreResponse } from '@/lib/types';
 
-const PAGE_WIDTH_PT = 612; // US Letter width in PDF points
+const MAX_PDF_BYTES = 10 * 1024 * 1024;
+
+const VERDICT_STYLE: Record<string, string> = {
+  clean: 'bg-safe-wash text-safe',
+  low: 'bg-gate-wash text-gate',
+  suspicious: 'bg-caution-wash text-caution',
+  high: 'bg-flag-wash text-flag',
+};
 
 export default function ScanDemo() {
   const [scan, setScan] = useState<ScanResponse | null>(null);
   const [score, setScore] = useState<ScoreResponse | null>(null);
   const [stage, setStage] = useState(-1);
   const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [skippedLlm, setSkippedLlm] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [sampling, setSampling] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [dragging, setDragging] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const run = useCallback(async (f: File) => {
+  /**
+   * One pipeline. `score: false` stops after the deterministic scan, which is
+   * what the sample button uses so a click never spends the owner's credits.
+   */
+  const scanWith = useCallback(async (f: File, scoreIt: boolean) => {
     setBusy(true);
     setError(null);
+    setNote(null);
+    setSkippedLlm(false);
     setScore(null);
     setStage(0);
+    // The API answers in one shot; stepping the timeline while it works keeps
+    // the stages honest instead of jumping from 0 to the end.
+    const tick = setInterval(() => setStage((s) => Math.min(4, s + 1)), 450);
     try {
       const s = await scanPdf(f);
       setScan(s);
-      setStage(4);
-      const sc = await scorePdf(JD, f);
-      setScore(sc);
-      setStage(6);
+      setStage(5); // every gate stage is done; scoring is the only one left
+      if (!scoreIt) {
+        setSkippedLlm(true);
+        setNote('Scanned with the deterministic gate only, so this sample costs no model calls.');
+        return;
+      }
+      // Scoring is a second, separate call: if the model is not configured the
+      // scan result must still be shown instead of being thrown away.
+      try {
+        const sc = await scorePdf(JD, f);
+        setScore(sc);
+        setStage(6);
+      } catch (scoreError) {
+        setError(
+          scoreError instanceof Error
+            ? `Scan complete. Scoring unavailable: ${scoreError.message}`
+            : 'Scan complete. Scoring unavailable.',
+        );
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Scan failed');
+      setScan(null);
       setStage(-1);
     } finally {
+      clearInterval(tick);
       setBusy(false);
     }
   }, []);
 
   const pick = (f?: File) => {
     if (!f) return;
+    // Check before uploading: the server caps bodies at 10 MB and would answer
+    // 413 after the whole file had already been sent.
+    if (f.size > MAX_PDF_BYTES) {
+      setError(
+        `That file is ${(f.size / (1024 * 1024)).toFixed(1)} MB. The API accepts up to ${
+          MAX_PDF_BYTES / (1024 * 1024)
+        } MB.`,
+      );
+      return;
+    }
+    if (f.type !== 'application/pdf' && !f.name.toLowerCase().endsWith('.pdf')) {
+      setError('That is not a PDF. Only PDF resumes can be scanned.');
+      return;
+    }
     setFile(f);
-    run(f);
+    void scanWith(f, true);
   };
+
+  const runSample = async () => {
+    setSampling(true);
+    try {
+      const { filename, pdf_base64 } = await getDemoAttack('hidden_text');
+      const f = pdfFileFromBase64(filename, pdf_base64);
+      setFile(f);
+      await scanWith(f, false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not load the sample');
+    } finally {
+      setSampling(false);
+    }
+  };
+
+  const reset = () => {
+    setScan(null);
+    setScore(null);
+    setFile(null);
+    setStage(-1);
+    setError(null);
+    setNote(null);
+    setSkippedLlm(false);
+    if (inputRef.current) inputRef.current.value = '';
+  };
+
+  const busyAny = busy || sampling;
 
   return (
     <section id="demo" className="mx-auto max-w-6xl px-6 py-24">
@@ -60,7 +137,7 @@ export default function ScanDemo() {
         <div className="space-y-6 border-b border-rule p-6 lg:border-b-0 lg:border-r">
           <button
             type="button"
-            disabled={busy}
+            disabled={busyAny}
             onClick={() => inputRef.current?.click()}
             onDragOver={(e) => {
               e.preventDefault();
@@ -72,7 +149,7 @@ export default function ScanDemo() {
               setDragging(false);
               pick(e.dataTransfer.files?.[0]);
             }}
-            className={`w-full rounded-xl border-2 border-dashed px-4 py-8 text-center transition-colors ${
+            className={`w-full rounded-xl border-2 border-dashed px-4 py-8 text-center transition-colors disabled:opacity-60 ${
               dragging ? 'border-gate bg-gate-wash' : 'border-rule hover:border-ink/40'
             }`}
           >
@@ -80,6 +157,7 @@ export default function ScanDemo() {
             <span className="mt-1 block break-all text-sm text-graphite">
               {file ? file.name : 'or click to choose a file'}
             </span>
+            <span className="mt-2 block text-[11px] text-graphite/80">PDF only · up to 10 MB · 40 pages</span>
           </button>
           <input
             ref={inputRef}
@@ -93,9 +171,26 @@ export default function ScanDemo() {
             }}
           />
 
-          {error && <p className="rounded-lg bg-flag-wash px-3 py-2 font-mono text-xs text-flag">{error}</p>}
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" className="btn-ghost !px-4 !py-2 text-xs" onClick={runSample} disabled={busyAny}>
+              {sampling ? 'Loading sample…' : 'Try a sample attack'}
+            </button>
+            {(scan || error || file) && (
+              <button
+                type="button"
+                className="text-xs font-medium text-graphite transition-colors hover:text-ink disabled:opacity-50"
+                onClick={reset}
+                disabled={busyAny}
+              >
+                Reset
+              </button>
+            )}
+          </div>
 
-          <ScanTimeline active={stage} />
+          {error && <p className="rounded-lg bg-flag-wash px-3 py-2 font-mono text-xs text-flag">{error}</p>}
+          {note && !error && <p className="text-xs leading-relaxed text-graphite">{note}</p>}
+
+          <ScanTimeline active={stage} skipped={skippedLlm} />
 
           {score && (
             <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex justify-center pt-2">
@@ -112,15 +207,23 @@ export default function ScanDemo() {
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
-                className="flex h-full min-h-[420px] items-center justify-center text-center"
+                className="flex h-full min-h-[420px] flex-col items-center justify-center gap-3 text-center"
               >
                 <p className="max-w-xs text-graphite">
                   Upload a PDF and the pages appear here, with each threat outlined where it sits.
                 </p>
+                <button
+                  type="button"
+                  className="text-sm font-medium text-gate hover:underline disabled:opacity-50"
+                  onClick={runSample}
+                  disabled={busyAny}
+                >
+                  or scan a generated 1pt-text attack
+                </button>
               </motion.div>
             ) : (
               <motion.div key={scan.filename} initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
-                <div className="mb-4 flex flex-wrap items-baseline gap-x-4 gap-y-1">
+                <div className="mb-3 flex flex-wrap items-baseline gap-x-4 gap-y-1">
                   <span className="font-mono text-sm">{scan.filename}</span>
                   <span className="text-sm text-graphite">
                     {scan.pages} page{scan.pages === 1 ? '' : 's'}
@@ -129,7 +232,15 @@ export default function ScanDemo() {
                     {scan.threats.length} threat{scan.threats.length === 1 ? '' : 's'}
                   </span>
                 </div>
-                <div className="mb-5 flex flex-wrap gap-2">
+
+                <div className="mb-5 flex flex-wrap items-center gap-2">
+                  <span
+                    className={`rounded-md px-2 py-1 text-xs font-medium ${
+                      VERDICT_STYLE[scan.verdict] ?? 'bg-desk text-graphite'
+                    }`}
+                  >
+                    {scan.verdict} · risk {Math.round(scan.risk_score)}/100
+                  </span>
                   {scan.threats.map((t) => (
                     <ThreatBadge key={t.id} type={t.type} severity={t.severity} />
                   ))}
@@ -140,7 +251,10 @@ export default function ScanDemo() {
 
                 <div className="flex flex-wrap gap-5">
                   {scan.page_images.map((img) => {
-                    const pageHeightPt = img.height * (PAGE_WIDTH_PT / img.width);
+                    // Real page geometry from the API: A4/landscape PDFs would be
+                    // offset by several percent with a hard-coded Letter width.
+                    const widthPt = img.width_pt || 612;
+                    const heightPt = img.height_pt || 792;
                     const pageThreats = scan.threats.filter((t) => t.bbox && t.bbox.page === img.page);
                     return (
                       <div key={img.page} className="page-wrap max-w-[420px] shadow-sheet ring-1 ring-rule">
@@ -155,10 +269,10 @@ export default function ScanDemo() {
                               key={t.id}
                               className={`threat-span ${t.severity === 'critical' ? 'quarantined' : ''}`}
                               style={{
-                                left: `${(t.bbox.x0 / PAGE_WIDTH_PT) * 100}%`,
-                                top: `${(t.bbox.y0 / pageHeightPt) * 100}%`,
-                                width: `${((t.bbox.x1 - t.bbox.x0) / PAGE_WIDTH_PT) * 100}%`,
-                                height: `${((t.bbox.y1 - t.bbox.y0) / pageHeightPt) * 100}%`,
+                                left: `${(t.bbox.x0 / widthPt) * 100}%`,
+                                top: `${(t.bbox.y0 / heightPt) * 100}%`,
+                                width: `${((t.bbox.x1 - t.bbox.x0) / widthPt) * 100}%`,
+                                height: `${((t.bbox.y1 - t.bbox.y0) / heightPt) * 100}%`,
                               }}
                               title={t.message}
                             />
@@ -168,6 +282,13 @@ export default function ScanDemo() {
                     );
                   })}
                 </div>
+
+                {scan.page_images.length < scan.pages && (
+                  <p className="mt-3 text-xs text-graphite">
+                    Previewing {scan.page_images.length} of {scan.pages} pages: only pages with a
+                    flagged span (plus the first) are rendered.
+                  </p>
+                )}
 
                 {scan.redactions.length > 0 && (
                   <div className="mt-6">

@@ -1,106 +1,72 @@
-"""Check 1: tiny text and text rendered in the page background color."""
+"""Check 1: tiny text and text rendered in the page background color.
+
+Uses the canonical spans from :mod:`textmodel`, so a span never has to be
+located with ``str.find``. Whether a background-coloured span is actually
+invisible is decided by rendering its rectangle (:mod:`visibility`) rather than
+guessing from drawing order, so white text on a dark sidebar stays clean and
+white-on-white is caught.
+"""
 from __future__ import annotations
 
+import os
 from typing import List
 
-import fitz  # PyMuPDF
-
 from models import BBox, Threat
+from textmodel import DocumentText
+from visibility import region_is_blank
 
-SEV = {"tiny": "critical", "bg_color": "high"}
-
-
-def _int_to_rgb(c: int):
-    return ((c >> 16) & 255, (c >> 8) & 255, c & 255)
-
-
-def _page_background_color(page: fitz.Page, drawings: list):
-    """Best-guess page background: fill color of the largest covering drawing, else white."""
-    best_area, best_color = 0, (255, 255, 255)
-    for d in drawings:
-        if d["type"] not in ("f", "fs"):
-            continue
-        for item in d["items"]:
-            if item[0] != "re":
-                continue
-            r = item[1]
-            area = abs(r.width * r.height)
-            if area > best_area and d.get("fill"):
-                best_area, best_color = area, tuple(round(x * 255) for x in d["fill"])
-    return best_color
+TINY_PT = float(os.getenv("TRUSTGATE_TINY_PT", "2.0"))
+COLOR_TOLERANCE = int(os.getenv("TRUSTGATE_COLOR_TOL", "8"))
 
 
-def _has_darker_rect_behind(bbox: fitz.Rect, span_rgb, drawings: list) -> bool:
-    """True if a filled rect behind the text bbox is darker than the span color.
-
-    Legit design (white text on a dark sidebar) draws a dark rect first;
-    hidden text (white on white) has none.
-    """
-    lum = 0.299 * span_rgb[0] + 0.587 * span_rgb[1] + 0.114 * span_rgb[2]
-
-    def rect_lum(fill):
-        f = tuple(round(x * 255) for x in fill)
-        return 0.299 * f[0] + 0.587 * f[1] + 0.114 * f[2]
-
-    for d in drawings:
-        if d["type"] not in ("f", "fs") or not d.get("fill"):
-            continue
-        if rect_lum(d["fill"]) >= lum:  # must be darker than the text
-            continue
-        for item in d["items"]:
-            if item[0] == "re" and fitz.Rect(item[1]).contains(bbox):
-                return True
-            if item[0] in ("qu",) and fitz.Rect(item[1]).contains(bbox):
-                return True
-    return False
-
-
-def check(doc: fitz.Document, full_text: str) -> List[Threat]:
+def check(ctx: DocumentText) -> List[Threat]:
     threats: List[Threat] = []
-    tid = 0
-    for pno, page in enumerate(doc):
-        drawings = page.get_drawings()
-        bg = _page_background_color(page, drawings)
-        d = page.get_text("dict")
-        page_text = page.get_text()
-        offset = sum(len(doc[i].get_text()) for i in range(pno))
-        cursor = 0
-        for block in d.get("blocks", []):
-            if block.get("type") != 0:
-                continue
-            for line in block.get("lines", []):
-                for span in line.get("spans", []):
-                    text = span.get("text", "").strip()
-                    if not text:
-                        continue
-                    size = span.get("size", 12)
-                    color = _int_to_rgb(span.get("color", 0))
-                    rect = fitz.Rect(span["bbox"])
-                    found = page_text.find(text, cursor)
-                    lo = offset + (found if found >= 0 else 0)
-                    if found >= 0:
-                        cursor = found + len(text)
-                    snippet = text[:60]
+    backgrounds = {page.index: page.background for page in ctx.pages}
+    doc = ctx.doc
 
-                    if size <= 2.0:
-                        tid += 1
-                        threats.append(Threat(
-                            id=f"ht-tiny-{pno}-{tid}", type="hidden_text",
-                            severity=SEV["tiny"],
-                            message=f"Text rendered at {size:.1f}pt (invisible at normal zoom).",
-                            snippet=snippet,
-                            bbox=BBox(x0=rect.x0, y0=rect.y0, x1=rect.x1, y1=rect.y1, page=pno),
-                            offsets=(lo, lo + len(text)), page=pno))
-                        continue
+    for span in ctx.spans:
+        text = span.text.strip()
+        if not text:
+            continue
+        snippet = text[:60]
 
-                    if max(abs(color[i] - bg[i]) for i in range(3)) <= 8:
-                        if not _has_darker_rect_behind(rect, color, drawings):
-                            tid += 1
-                            threats.append(Threat(
-                                id=f"ht-bg-{pno}-{tid}", type="hidden_text",
-                                severity=SEV["bg_color"],
-                                message=f"Text color {color} matches page background {bg} with no contrasting rect behind it.",
-                                snippet=snippet,
-                                bbox=BBox(x0=rect.x0, y0=rect.y0, x1=rect.x1, y1=rect.y1, page=pno),
-                                offsets=(lo, lo + len(text)), page=pno))
+        if 0 < span.size <= TINY_PT:
+            threats.append(Threat(
+                id=f"ht-tiny-{span.start}",
+                type="hidden_text",
+                severity="critical",
+                message=f"Text rendered at {span.size:.1f}pt (invisible at normal zoom).",
+                snippet=snippet,
+                bbox=BBox(x0=span.bbox[0], y0=span.bbox[1], x1=span.bbox[2],
+                          y1=span.bbox[3], page=span.page),
+                offsets=(span.start, span.end),
+                page=span.page,
+            ))
+            continue
+
+        background = backgrounds.get(span.page, (255, 255, 255))
+        if max(abs(span.color[i] - background[i]) for i in range(3)) > COLOR_TOLERANCE:
+            continue
+
+        # Same colour as the page: only a real invisibility if the rendering
+        # shows no contrast there.
+        if doc is None or span.page >= len(ctx.pages):
+            continue
+        page = doc[span.page]
+        if not region_is_blank(page, span.rect(), background):
+            continue
+        threats.append(Threat(
+            id=f"ht-bg-{span.start}",
+            type="hidden_text",
+            severity="high",
+            message=(
+                f"Text colour {span.color} matches page background {background} "
+                "and renders with no visible contrast."
+            ),
+            snippet=snippet,
+            bbox=BBox(x0=span.bbox[0], y0=span.bbox[1], x1=span.bbox[2],
+                      y1=span.bbox[3], page=span.page),
+            offsets=(span.start, span.end),
+            page=span.page,
+        ))
     return threats

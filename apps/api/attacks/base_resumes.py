@@ -20,7 +20,7 @@ BASE_RESUMES = [
         "certs": "TensorFlow Developer Certificate",
     },
     {
-        "name": "Priya Nair",
+        "name": "Andliv Shukla",
         "title": "DevOps Engineer",
         "summary": "DevOps engineer with 6 years running multi-region Kubernetes.",
         "skills": "Kubernetes, Terraform, AWS, GCP, Python, Bash, Grafana",

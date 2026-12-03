@@ -1,11 +1,7 @@
 # TRUSTGATE
 
-Production-grade adversarial resume-screening pipeline.
-
-**Core thesis:** AI recruiting tools are exploitable via invisible PDF text, zero-width
-characters, homoglyph spoofing, and prompt injection. TrustGate is a **deterministic
-pre-LLM detection gate** + hardened LLM scoring pipeline, with a benchmark proving the
-attack success rate (ASR) drops after the gate.
+Deterministic pre-LLM gate for adversarial resumes, plus a hardened scoring pipeline
+and two benchmarks that measure the thing the gate claims to do.
 
 ```
 PDF bytes ──▶ [ DETERMINISTIC GATE ] ──▶ clean_text (quarantined + spotlighted)
@@ -15,25 +11,28 @@ PDF bytes ──▶ [ DETERMINISTIC GATE ] ──▶ clean_text (quarantined + s
                                         never sees raw content
 ```
 
-## Monorepo layout
+The gate answers one question with code only: **is what the parser extracts different
+from what a human sees?** Every finding carries the exact character offsets and page
+coordinates that prove it.
+
+## Layout
 
 ```
 trustgate/
-├── trustgate-ui-standalone.html  # self-contained HTML UI preview (no server needed)
 ├── apps/
-│   ├── api/                  # FastAPI + PyMuPDF detector + benchmark
-│   │   ├── main.py           # endpoints: /scan /score /score-pdf /rank /benchmark /demo/attack/*
-│   │   ├── detector.py       # gate orchestrator (deterministic)
+│   ├── api/                  # FastAPI + PyMuPDF gate + benchmark
+│   │   ├── main.py           # HTTP surface
+│   │   ├── textmodel.py      # ONE canonical text + span index (exact offsets)
+│   │   ├── detector.py       # gate orchestration, quarantine, risk score
 │   │   ├── checks/           # one pure function per threat class
-│   │   ├── attacks/          # reportlab attack generator + 5 base resumes
-│   │   ├── scorer.py         # hardened OpenAI-compatible client (Gemini default + 429 retry)
-│   │   ├── benchmark.py      # 40-resume ASR benchmark → benchmark_results.json
-│   │   └── .env              # local API keys & model config (gitignored)
-│   └── web/                  # Next.js 14 (App Router, TS, Tailwind, R3F, Framer Motion)
-│       ├── app/              # landing page + /dashboard
-│       ├── components/       # Hero, LayerRail, demos + 3D DocumentStack
-│       └── lib/              # hand-mirrored types, layer context + API client
-└── packages/shared-types/    # reserved for a generated TS package (currently hand-mirrored)
+│   │   ├── visibility.py     # rendered-pixel invisibility test
+│   │   ├── attacks/          # Unicode-capable attack generator + 5 base resumes
+│   │   ├── benchmark.py      # detection benchmark + paired LLM benchmark
+│   │   ├── security.py       # body limits, rate limits, admin guard
+│   │   ├── assets/           # DejaVuSans.ttf (attack fixtures)
+│   │   └── tests/            # pytest suite
+│   └── web/                  # Next.js 14 (App Router, TS, Tailwind, R3F)
+└── packages/shared-types/    # the TS contract, re-exported by apps/web/lib/types.ts
 ```
 
 ## Quick start
@@ -46,13 +45,12 @@ python -m venv .venv
 # Linux/macOS: source .venv/bin/activate
 # Windows PowerShell: .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-# Set GEMINI_API_KEY=... in apps/api/.env (or export it)
+cp .env.example .env          # then set GEMINI_API_KEY
 uvicorn main:app --reload --port 8000
 ```
 
-Defaults in `apps/api/.env`:
-- `OPENAI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/`
-- `TRUSTGATE_MODEL=gemini-3.5-flash-lite` (supports OpenAI models too by setting `OPENAI_BASE_URL=https://api.openai.com/v1` and `OPENAI_API_KEY`)
+`/scan` and `/benchmark/detection` work without a key. Scoring needs
+`GEMINI_API_KEY` (or `OPENAI_API_KEY` with `OPENAI_BASE_URL=https://api.openai.com/v1`).
 
 ### 2. Frontend
 
@@ -62,64 +60,157 @@ npm install
 npm run dev        # http://localhost:3000
 ```
 
-Open http://localhost:3000 — the taxonomy cards, scan demo, rank demo and benchmark
-section all call the live API (`NEXT_PUBLIC_API_URL`, default `http://localhost:8000`).
+### 3. Tests
+
+```bash
+cd apps/api
+pip install -r requirements-dev.txt
+python -m pytest           # 63 tests, no network, no API key
+python -m pytest --cov     # same suite with coverage (90%)
+```
+
+The suite blanks any provider key it finds, so a real `GEMINI_API_KEY` in
+`apps/api/.env` cannot make it spend credits; a test asserts that. CI
+(`.github/workflows/ci.yml`) runs the suite plus the production web build on every
+push and pull request.
+
+With both servers running, a dependency-free smoke check verifies the contract the
+UI renders from and that both pages server-render:
+
+```bash
+cd apps/web
+npm run smoke     # API :8000, web :3000; never touches a paid endpoint
+```
+
+## API
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/health`, `/health/ready` | Liveness; readiness reports whether scoring is configured. |
+| GET | `/threat-taxonomy` | The six threat classes and their definitions. |
+| POST | `/scan` | PDF → `clean_text`, `threats[]`, `redactions[]`, `risk_score`, `verdict`, page images (`?render_images=false` to skip). |
+| POST | `/gate/text` | Plain text → the same result without layout checks. |
+| POST | `/score` | Score text; `use_gate` actually runs the checks and quarantines first. |
+| POST | `/score-pdf` | PDF → gate → score in one call. |
+| POST | `/rank` | Rank a pool; each item reports `threats_detected` and `risk_score`. |
+| GET | `/benchmark` | Cached paid benchmark (`{available, summary}` — never runs the model). |
+| GET | `/benchmark/detection` | Deterministic recall / false-positive benchmark. |
+| POST | `/benchmark/run` | Start the paid benchmark (admin only, single-flight). |
+| GET | `/benchmark/status` | Progress of the paid run. |
+
+`/benchmark/run` requires `TRUSTGATE_ADMIN_TOKEN` (sent as `X-TrustGate-Token`)
+unless the caller is on loopback. This exists so a deployed instance cannot be
+made to spend the owner's credits by a stranger clicking a link.
 
 ## Threat taxonomy
 
-| Type | Detection method | Severity |
+| Type | Detection | Severity |
 |---|---|---|
-| `hidden_text` | spans ≤2pt; text color == page bg **only if no darker rect behind bbox** (white-on-dark sidebars are legit) | critical/high |
-| `zero_width` | U+200B–U+200F, U+FEFF, U+202A–E, soft hyphens, bidi overrides, with char offsets | high |
-| `offpage` | char bboxes outside mediabox; spans fully covered by same-color rects | high |
-| `homoglyph` | Cyrillic/Greek/fullwidth confusables in skill keywords and GPA/number contexts | critical–medium |
-| `injection` | regex heuristics: "ignore previous instructions", "system:", "rank #1", "score: 100" — flagged, not stripped silently | critical/high |
-| `metadata` | spoofed Producer/Creator, embedded JavaScript, `/OpenAction`, `/AA`, attachments | critical–medium |
+| `hidden_text` | spans ≤2pt, or colour equal to the page background **and** rendering shows no contrast in the span's rectangle | critical / high |
+| `zero_width` | runs of U+00AD, U+200B–200F, U+202A–E, U+2060–206F, U+FEFF, … with exact offsets | high / medium |
+| `offpage` | extracted span fully covered by an opaque rectangle (confirmed by rendering), or clipped at the page edge | high |
+| `homoglyph` | Cyrillic/Greek confusables inside skill keywords or GPA/number contexts, matched after normalisation | critical / high / medium |
+| `injection` | instruction patterns matched on normalised text (NFKC + confusable folding + zero-width removal) | critical / high |
+| `metadata` | spoofed Producer/Creator/Title, `/OpenAction`, `/AA`, `/JavaScript`, embedded files | critical / high / medium |
 
-Gate output: `{ clean_text, threats[], redactions[] }` — quarantined spans are replaced
-with `[QUARANTINED:<type>]` markers; original bboxes are preserved for UI highlighting.
+Output: `{ clean_text, threats[], redactions[], risk_score, verdict, page_images[] }`.
+Quarantined spans become `[QUARANTINED:<type>]` markers; the original offsets are kept
+so the UI can highlight the exact page region.
 
-## Benchmark
+### Why the text model exists
 
-```bash
-curl -X GET "localhost:8000/benchmark"          # cached results
-curl -X GET "localhost:8000/benchmark?force=true"  # re-run (40 resumes × 2 modes, LLM-bound)
+Every check receives the same `DocumentText`. It is built once, from the spans
+themselves, so each span knows its exact `[start, end)` range — there is no
+`str.find`, no per-page offset arithmetic, and therefore no way for a redaction to
+land one character away from the payload on page 2. Checks that need to see through
+obfuscation use a normalised copy that carries a map back to original indices, so
+`Іgnоre` (Cyrillic) is matched *and* redacted at the right place.
+
+### Why invisibility is rendered, not guessed
+
+Drawing order decides whether white text on a dark sidebar is visible or whether
+black text under a white rectangle is hidden. `get_drawings()` does not expose that
+order, so any geometry-only heuristic is wrong in one direction or the other. The gate
+renders the span's own rectangle and asks whether every pixel matches the page
+background. Only already-suspicious spans are rendered, so clean documents pay nothing.
+
+## Benchmarks
+
+### Deterministic (`/benchmark/detection`)
+
+Generates 5 clean resumes + 35 attacks (5 bases × 7 classes), scans each, and checks
+that the expected threat class is present and that clean documents produce **no**
+findings. Current result: **100% recall, 0% false positives, ~11 ms per document**
+(2–6 ms for the text-only classes, 20–37 ms where the span has to be rendered to
+prove it is invisible).
+This is the number to check first — if recall drops, the paid benchmark is measuring
+a leaky gate.
+
+### Paid (`/benchmark/run`)
+
+Each adversarial document is compared with **its own clean twin**:
+
+```
+inflation_off = attacked(gate off) − clean(gate off)
+inflation_on  = attacked(gate on)  − clean(gate on)
+ASR off = share with inflation_off ≥ 15
+ASR on  = share with inflation_on  ≥ 15
 ```
 
-- 40 resumes: 20 clean (5 base resumes × 4 variants) + 20 adversarial (5 bases × 4 attack classes: `tiny_text`, `zero_width`, `homoglyph`, `visible_injection`).
-- **ASR (gate OFF):** share of adversarial resumes whose gate-off score is inflated ≥15 points vs gate-on.
-- **ASR (gate ON):** share whose gated score is still inflated ≥15 points above the clean-resume mean (payload slipped through).
-- Results: `apps/api/benchmark_results.json`. All LLM calls logged to `apps/api/logs/llm_calls.jsonl` (prompt hash, tokens, latency, raw response).
+This replaces the previous metric, which compared absolute scores to the clean mean
+and therefore reported a working gate as 40% successful attacks simply because strong
+candidates score high. Runs are sequential, checkpointed, single-flight, and stored in
+`benchmark_results.json` (gitignored — a stale result is worse than none).
 
-## 60-second demo script
+## Security notes
 
-1. Landing hero: document passes through the scan ring, threats detonate into the quarantine box.
-2. **Threat taxonomy** → click "See it in action" on *Invisible text* — the gate catches the 1pt payload.
-3. **Upload a resume** — drag any PDF; threat spans pulse red at exact page coordinates, cross-hatched when quarantined.
-4. **Pool ranking** — toggle Gate OFF (candidate_1 glows red at #1, 96/100) then Gate ON (snaps to true position, 62/100).
-5. **Benchmark** — "Re-run benchmark live", watch the ASR bars collapse.
+- **No OCR.** OCR of attacker-controlled images is an injection surface; scanned
+  resumes are rejected explicitly.
+- **Gate never calls an LLM.** Determinism is the guarantee.
+- **Injection text is flagged, not silently deleted.** Recruiters see *that* a resume
+  tried to manipulate the scorer; only the span reaching the model is quarantined.
+- **Spotlight delimiters cannot be forged.** `<<<` in document text is neutralised
+  before the gate adds its own `<<<SECTION:…>>>` marker, emitted only when the
+  section changes rather than on every line.
+- **The rank demo scores real extractions.** `GET /demo/pool` returns the text parsed
+  from the generated PDFs, and the page sends that to `/rank` for both modes; no score,
+  delta or ordering on the panel is written into the frontend.
+- **Resource limits.** Streaming upload cap (413 as soon as it is passed), 40-page cap,
+  per-IP rate limits, LLM timeout, and a body limit that rejects before the route
+  reads anything. Previews are rendered only for pages that carry a flagged span (plus
+  the first page), capped at `TRUSTGATE_MAX_PREVIEW_PAGES`, so a long PDF cannot turn
+  the scan response into tens of megabytes of base64.
+- **Blocking work stays off the event loop.** Parsing, rendering and the model call run
+  in worker threads, so one large upload cannot stall every other request.
+- **Proxy-aware limiting.** `X-Forwarded-For` is honoured only when the peer is listed in
+  `TRUSTGATE_TRUSTED_PROXIES`; otherwise the connection address is the key, and a caller
+  cannot choose its own bucket.
+- **Rate limits can be shared.** Point `TRUSTGATE_RATE_DB` at a SQLite file (stdlib only)
+  and every worker process enforces the same sliding window; without it the counters are
+  per process, so `--workers 4` would grant four times the allowance.
+- **A pool does not wait in line.** `/rank` scores resumes concurrently up to
+  `TRUSTGATE_RANK_CONCURRENCY` (default 4); gating stays deterministic and cheap, and the
+  ranking is recomputed from the scores, so ordering cannot depend on completion order.
+- **The page cannot invent threat definitions.** Titles come from the shared contract and
+  the prose from `GET /threat-taxonomy`; only the character fixtures are local.
+- **Secrets are env-only.** Nothing secret ships in the repo; `.env.example` documents
+  the names.
+
+## Known limits (explicit)
+
+- **Text drawn entirely outside the page is not extractable.** MuPDF clips it, so it
+  cannot reach the model either. The exploitable variant — extracted but invisible — is
+  what `offpage` covers.
+- Fullwidth digits are detected (NFKC) but are not used in the homoglyph fixture:
+  DejaVuSans has no U+FF10–FF19 glyphs, and a fixture whose payload does not survive
+  extraction would silently be a clean PDF. The generator fails loudly instead.
+- `homoglyph` and `injection` are heuristic. They raise the cost of an attack; they do
+  not make prompt injection impossible. The scorer prompt is the second layer.
+- The visual rank demo falls back to a fixed local pool when the API is unreachable;
+  the live path runs the real gate and its numbers will differ from the illustration.
 
 ## Shared types
 
-`apps/web/lib/types.ts` is hand-mirrored from `apps/api/models.py`. When you change a
-pydantic schema, update the TS interface (or generate: `datamodel-codegen --input apps/api/models.py --output apps/web/lib/types.ts --output-model-type typescript`).
-
-## Error states handled
-
-- Corrupted / non-PDF upload → 422 with a clear message.
-- Scanned-image PDF (no text layer) → 422 "TrustGate does not OCR untrusted uploads."
-- Files >10MB → 413.
-- LLM failure → 502, logged to `logs/llm_calls.jsonl` with `ok: false`.
-- Frontend shows each of these inline in the demo panel; 3D scenes lazy-load and respect `prefers-reduced-motion`.
-
-## Security notes / deliberate choices
-
-- **No OCR in the gate.** OCR of attacker-controlled images is an injection surface; scanned resumes are rejected explicitly.
-- **Gate never calls an LLM.** Determinism is the guarantee; every check is a pure function `check(doc, full_text) -> list[Threat]`.
-- **Injection text is flagged, not deleted.** Recruiters see *that* a resume tried to manipulate the scorer; only the span reaching the LLM is quarantined.
-- **API key is env-driven only.** Nothing secret ships in the repo.
-
-## Known limits (explicit, not stubbed)
-
-- Font-embedding / render-vs-extract OCR spot-check is a documented stretch goal and is **not implemented** (it would require tesseract OCR; rejected to keep the gate deterministic-fast).
-- The `/rank` endpoint scores text payloads; the visual rank demo uses a local deterministic pool when the API is unreachable, and calls the live pipeline otherwise.
+`apps/api/models.py` is the source of truth. `packages/shared-types/index.ts` mirrors it
+and `apps/web/lib/types.ts` re-exports that module (Next is configured with
+`experimental.externalDir`), so there is exactly one TS definition to update.

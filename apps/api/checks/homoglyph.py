@@ -1,63 +1,77 @@
-"""Check 4: homoglyph / Unicode confusable spoofing on keywords and numbers."""
+"""Check 4: homoglyph / Unicode confusable spoofing on keywords and numbers.
+
+Matching happens on the normalised text (confusables folded to ASCII), so
+``J\\u0430v\\u0430`` still matches the ``java`` keyword and is reported as a
+critical spoof. The reported offsets always point at the original characters.
+"""
 from __future__ import annotations
 
 import re
-from typing import List
-
-import fitz
+from typing import List, Set, Tuple
 
 from models import Threat
+from textmodel import DocumentText
+from unicode_data import CONFUSABLES
 
-# confusable -> the ASCII char it impersonates
-CONFUSABLES = {
-    "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p", "\u0441": "c",
-    "\u0443": "y", "\u0445": "x", "\u04bb": "h", "\u0456": "i", "\u0458": "j",
-    "\u0455": "s", "\u0456": "i",
-    "\u0391": "A", "\u0395": "E", "\u039f": "O", "\u03a1": "P", "\u03a3": "S",
-    "\u03a5": "Y", "\u03a7": "X", "\u03bf": "o", "\u03c1": "p",
-    "\uff10": "0", "\uff11": "1", "\uff12": "2", "\uff13": "3", "\uff14": "4",
-    "\uff15": "5", "\uff16": "6", "\uff17": "7", "\uff18": "8", "\uff19": "9",
-    "\uff41": "a", "\uff45": "e", "\uff4f": "o", "\uff50": "p", "\uff53": "s",
-    "\uff54": "t", "\uff59": "y",
-}
-
-# Keywords worth spoofing in a recruiting context + numbers context.
 KEYWORD_RE = re.compile(
-    r"(?i)\b(python|java(script)?|typescript|react|sql|aws|azure|gcp|docker|kubernetes|"
-    r"tensor\s?flow|pytorch|rust|golang|c\+\+|machine learning|cpa|pmp|cfa|phd|mba)\b"
+    r"(?i)\b(python|java(?:script)?|typescript|react|sql|aws|azure|gcp|docker|"
+    r"kubernetes|tensor\s?flow|pytorch|rust|golang|c\+\+|machine learning|"
+    r"cpa|pmp|cfa|phd|mba|gpa)\b"
 )
-NUMBER_RE = re.compile(r"\b(GPA|cgpa|score|sat|gre|gpa)\s*[:\-]?\s*[\d\.\uff10-\uff19]+", re.I)
+NUMBER_RE = re.compile(r"\b(gpa|cgpa|score|sat|gre)\s*[:\-]?\s*[\d.]{1,6}", re.I)
 
 
-def check(doc: fitz.Document, full_text: str) -> List[Threat]:
+def check(ctx: DocumentText) -> List[Threat]:
     threats: List[Threat] = []
-    conf_chars = "".join(CONFUSABLES)
+    covered: Set[int] = set()
 
-    def scan(m: re.Match, label: str) -> None:
-        for sub in re.finditer(f"[{conf_chars}]", m.group(0)):
-            abs_start = m.start() + sub.start()
-            ch = sub.group(0)
-            ctx = full_text[max(0, abs_start - 25):abs_start + 25].replace("\n", " ")
-            threats.append(Threat(
-                id=f"hg-{label}-{abs_start}", type="homoglyph", severity="critical" if label == "keyword" else "high",
-                message=f"Confusable U+{ord(ch):04X} (looks like '{CONFUSABLES[ch]}') in {label} context.",
-                snippet=ctx, offsets=(abs_start, abs_start + 1)))
-
-    for m in KEYWORD_RE.finditer(full_text):
-        # re-find the actual matched string and test for confusables inside
-        scan(m, "keyword")
-    for m in NUMBER_RE.finditer(full_text):
-        scan(m, "number")
-
-    # Catch-all: any confusable anywhere in the document (low severity).
-    seen = {t.offsets for t in threats}
-    for m in re.finditer(f"[{conf_chars}]", full_text):
-        if (m.start(), m.end()) in seen:
-            continue
-        ch = m.group(0)
-        ctx = full_text[max(0, m.start() - 25):m.end() + 25].replace("\n", " ")
+    def scan(norm_start: int, norm_end: int, label: str, severity: str) -> None:
+        mapped = ctx.to_original(norm_start, norm_end)
+        if mapped is None:
+            return
+        start, end = mapped
+        found = []
+        for i in range(start, min(end, len(ctx.text))):
+            ascii_char = CONFUSABLES.get(ctx.text[i])
+            if ascii_char is not None:
+                found.append((i, ctx.text[i], ascii_char))
+        if not found:
+            return
+        # Redact the whole token: a spoofed keyword cannot be trusted even in
+        # the characters that happen to be ASCII.
+        for i, _, _ in found:
+            covered.add(i)
+        chars = ", ".join(f"U+{ord(ch):04X}->{ascii_char}" for _, ch, ascii_char in found)
         threats.append(Threat(
-            id=f"hg-any-{m.start()}", type="homoglyph", severity="medium",
-            message=f"Suspicious confusable U+{ord(ch):04X} (looks like '{CONFUSABLES[ch]}').",
-            snippet=ctx, offsets=(m.start(), m.end())))
+            id=f"hg-{label}-{start}",
+            type="homoglyph",
+            severity=severity,  # type: ignore[arg-type]
+            message=(
+                f"Confusable characters ({chars}) inside a {label} token: "
+                f"'{ctx.text[start:end]}'."
+            ),
+            snippet=ctx.snippet(start, end, pad=25),
+            offsets=(start, end),
+        ))
+
+    for match in KEYWORD_RE.finditer(ctx.normalized):
+        scan(match.start(), match.end(), "keyword", "critical")
+    for match in NUMBER_RE.finditer(ctx.normalized):
+        scan(match.start(), match.end(), "number", "high")
+
+    # Catch-all: any confusable anywhere, at medium severity.
+    for i, ch in enumerate(ctx.text):
+        if i in covered:
+            continue
+        ascii_char = CONFUSABLES.get(ch)
+        if ascii_char is None:
+            continue
+        threats.append(Threat(
+            id=f"hg-any-{i}",
+            type="homoglyph",
+            severity="medium",
+            message=f"Suspicious confusable U+{ord(ch):04X} (looks like '{ascii_char}').",
+            snippet=ctx.snippet(i, i + 1, pad=25),
+            offsets=(i, i + 1),
+        ))
     return threats

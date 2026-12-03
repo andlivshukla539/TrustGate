@@ -1,7 +1,8 @@
 'use client';
 
+import { motion, useScroll } from 'framer-motion';
 import Link from 'next/link';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import AnimatedCounter from './AnimatedCounter';
 
 const LINKS = [
@@ -12,8 +13,43 @@ const LINKS = [
   { href: '/#architecture', label: 'How it works' },
 ];
 
+const SECTION_IDS = LINKS.map((l) => l.href.split('#')[1]);
+
 export default function Navbar({ threatsCaught = 0 }: { threatsCaught?: number }) {
   const [open, setOpen] = useState(false);
+  const [active, setActive] = useState<string | null>(null);
+  const { scrollYProgress } = useScroll();
+
+  // Highlight the section crossing the middle of the viewport, so the nav
+  // always says where the reader is instead of looking like five dead links.
+  useEffect(() => {
+    const sections = SECTION_IDS.map((id) => document.getElementById(id)).filter(
+      (el): el is HTMLElement => el !== null,
+    );
+    if (!sections.length) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const visible = entries
+          .filter((e) => e.isIntersecting)
+          .sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
+        if (visible) setActive(visible.target.id);
+        else if (window.scrollY < 200) setActive(null);
+      },
+      { rootMargin: '-45% 0px -50% 0px', threshold: [0, 0.25, 0.75] },
+    );
+    sections.forEach((s) => observer.observe(s));
+    return () => observer.disconnect();
+  }, []);
+
+  // Escape closes the mobile sheet, as a menu button should.
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open]);
 
   return (
     <header className="fixed inset-x-0 top-0 z-50 border-b border-rule bg-desk/85 backdrop-blur">
@@ -26,11 +62,26 @@ export default function Navbar({ threatsCaught = 0 }: { threatsCaught?: number }
         </Link>
 
         <nav className="hidden items-center gap-7 text-sm font-medium text-graphite md:flex" aria-label="Sections">
-          {LINKS.map((l) => (
-            <Link key={l.href} href={l.href} className="transition-colors hover:text-ink">
-              {l.label}
-            </Link>
-          ))}
+          {LINKS.map((l) => {
+            const id = l.href.split('#')[1];
+            const isActive = active === id;
+            return (
+              <Link
+                key={l.href}
+                href={l.href}
+                aria-current={isActive ? 'location' : undefined}
+                className={`relative py-1 transition-colors hover:text-ink ${isActive ? 'text-ink' : ''}`}
+              >
+                {l.label}
+                <span
+                  aria-hidden
+                  className={`absolute inset-x-0 -bottom-0.5 h-0.5 rounded-full bg-gate transition-opacity ${
+                    isActive ? 'opacity-100' : 'opacity-0'
+                  }`}
+                />
+              </Link>
+            );
+          })}
         </nav>
 
         <div className="flex items-center gap-3">
@@ -60,13 +111,30 @@ export default function Navbar({ threatsCaught = 0 }: { threatsCaught?: number }
         </div>
       </div>
 
+      {/* Reading progress: how far through the argument the reader is. */}
+      <motion.div
+        aria-hidden
+        style={{ scaleX: scrollYProgress }}
+        className="h-0.5 origin-left bg-gate"
+      />
+
       {open && (
         <nav id="mobile-menu" className="border-t border-rule bg-desk px-6 pb-4 md:hidden" aria-label="Sections">
           <ul className="divide-y divide-rule">
             {[...LINKS, { href: '/dashboard', label: 'Dashboard' }].map((l) => (
               <li key={l.href}>
-                <Link href={l.href} className="block py-3 text-base font-medium" onClick={() => setOpen(false)}>
+                <Link
+                  href={l.href}
+                  aria-current={active === l.href.split('#')[1] ? 'location' : undefined}
+                  className="flex items-center justify-between py-3 text-base font-medium"
+                  onClick={() => setOpen(false)}
+                >
                   {l.label}
+                  {active === l.href.split('#')[1] && (
+                    <span className="rounded-full bg-gate-wash px-2 py-0.5 text-[11px] font-medium text-gate">
+                      here
+                    </span>
+                  )}
                 </Link>
               </li>
             ))}
