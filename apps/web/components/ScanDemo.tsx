@@ -1,14 +1,14 @@
 'use client';
 
 import { AnimatePresence, motion } from 'framer-motion';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import ScanTimeline from './ScanTimeline';
 import ScoreGauge from './ScoreGauge';
 import SectionHead from './SectionHead';
 import ThreatBadge from './ThreatBadge';
 import { getDemoAttack, pdfFileFromBase64, scanPdf, scorePdf } from '@/lib/api';
 import { JD } from '@/lib/demo';
-import type { ScanResponse, ScoreResponse } from '@/lib/types';
+import type { ScanResponse, ScoreResponse, Severity } from '@/lib/types';
 
 const MAX_PDF_BYTES = 10 * 1024 * 1024;
 
@@ -25,12 +25,23 @@ export default function ScanDemo() {
   const [stage, setStage] = useState(-1);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
-  const [skippedLlm, setSkippedLlm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [sampling, setSampling] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [dragging, setDragging] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  // Six findings of three classes should read as three badges, not six.
+  const badges = useMemo(() => {
+    const grouped = new Map<string, { type: string; severity: Severity; count: number }>();
+    for (const threat of scan?.threats ?? []) {
+      const key = `${threat.type}|${threat.severity}`;
+      const seen = grouped.get(key);
+      if (seen) seen.count += 1;
+      else grouped.set(key, { type: threat.type, severity: threat.severity, count: 1 });
+    }
+    return [...grouped.values()];
+  }, [scan]);
 
   /**
    * One pipeline. `score: false` stops after the deterministic scan, which is
@@ -40,7 +51,6 @@ export default function ScanDemo() {
     setBusy(true);
     setError(null);
     setNote(null);
-    setSkippedLlm(false);
     setScore(null);
     setStage(0);
     // The API answers in one shot; stepping the timeline while it works keeps
@@ -51,7 +61,7 @@ export default function ScanDemo() {
       setScan(s);
       setStage(5); // every gate stage is done; scoring is the only one left
       if (!scoreIt) {
-        setSkippedLlm(true);
+        // The note doubles as the signal that the model stage was skipped.
         setNote('Scanned with the deterministic gate only, so this sample costs no model calls.');
         return;
       }
@@ -119,7 +129,6 @@ export default function ScanDemo() {
     setStage(-1);
     setError(null);
     setNote(null);
-    setSkippedLlm(false);
     if (inputRef.current) inputRef.current.value = '';
   };
 
@@ -190,7 +199,7 @@ export default function ScanDemo() {
           {error && <p className="rounded-lg bg-flag-wash px-3 py-2 font-mono text-xs text-flag">{error}</p>}
           {note && !error && <p className="text-xs leading-relaxed text-graphite">{note}</p>}
 
-          <ScanTimeline active={stage} skipped={skippedLlm} />
+          <ScanTimeline active={stage} skipped={note !== null} />
 
           {score && (
             <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex justify-center pt-2">
@@ -241,8 +250,13 @@ export default function ScanDemo() {
                   >
                     {scan.verdict} · risk {Math.round(scan.risk_score)}/100
                   </span>
-                  {scan.threats.map((t) => (
-                    <ThreatBadge key={t.id} type={t.type} severity={t.severity} />
+                  {badges.map((b) => (
+                    <ThreatBadge
+                      key={`${b.type}|${b.severity}`}
+                      type={b.type}
+                      severity={b.severity}
+                      count={b.count}
+                    />
                   ))}
                   {!scan.threats.length && (
                     <span className="text-sm font-medium text-safe">Clean. Nothing was quarantined.</span>

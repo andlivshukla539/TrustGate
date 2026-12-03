@@ -117,18 +117,14 @@ def quarantine(text: str, threats: List[Threat]) -> Tuple[str, List[Redaction]]:
     return out, redactions
 
 
-def render_page_images(doc: "fitz.Document",
-                       pages: Optional[Sequence[int]] = None) -> List[PageImage]:
+def render_page_images(doc: "fitz.Document", pages: Iterable[int]) -> List[PageImage]:
     """Render only the pages the UI needs (threat pages plus the first page).
 
     Inlining a PNG per page turns a 40-page upload into a multi-megabyte JSON
     response for previews nobody scrolls to, so both the page set and its size
     are capped.
     """
-    if pages is None:
-        wanted = list(range(doc.page_count))
-    else:
-        wanted = sorted({int(p) for p in pages if 0 <= int(p) < doc.page_count})
+    wanted = sorted({int(p) for p in pages if 0 <= int(p) < doc.page_count})
     images: List[PageImage] = []
     for pno in wanted[:MAX_PREVIEW_PAGES]:
         page = doc[pno]

@@ -90,4 +90,6 @@ await check('GET /dashboard renders the runner', async () => {
 });
 
 console.log(failures === 0 ? '\nall smoke checks passed' : `\n${failures} smoke check(s) failed`);
-process.exit(failures === 0 ? 0 : 1);
+// process.exit() while stdout is a pipe crashes Node on Windows (libuv assertion);
+// setting exitCode lets the stream flush first.
+process.exitCode = failures === 0 ? 0 : 1;

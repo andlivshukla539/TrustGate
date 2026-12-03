@@ -68,14 +68,13 @@ def _reset_runner(monkeypatch):
     monkeypatch.setitem(benchmark._state, "total", 0)
 
 
-def _wait_for(terminal: str, seconds: float = 5.0) -> str:
+def _settled_status(seconds: float = 5.0) -> str:
+    """Poll until the runner leaves 'running' (or the timeout expires)."""
     deadline = time.time() + seconds
     while time.time() < deadline:
-        status = benchmark.benchmark_status()["status"]
-        if status == terminal:
+        status = str(benchmark.benchmark_status()["status"])
+        if status != "running":
             return status
-        if status == "error" and terminal != "error":
-            break
         time.sleep(0.02)
     return str(benchmark.benchmark_status()["status"])
 
@@ -86,7 +85,7 @@ def test_background_runner_reaches_done(monkeypatch):
         total_resumes=6, clean=2, adversarial=4, asr_gate_off=50.0, asr_gate_on=0.0,
         mean_score_delta=12.0, cases=[]))
     benchmark.start_benchmark(force=True)
-    assert _wait_for("done") == "done"
+    assert _settled_status() == "done"
     assert "ASR" in benchmark.benchmark_status()["message"]
 
 
@@ -98,7 +97,7 @@ def test_background_runner_reports_failure(monkeypatch):
 
     monkeypatch.setattr(benchmark, "run_llm_benchmark", boom)
     benchmark.start_benchmark(force=True)
-    assert _wait_for("error") == "error"
+    assert _settled_status() == "error"
     assert "provider down" in benchmark.benchmark_status()["error"]
     _reset_runner(monkeypatch)
 

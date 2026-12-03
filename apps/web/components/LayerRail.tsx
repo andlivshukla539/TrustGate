@@ -35,7 +35,7 @@ export default function LayerRail() {
     <div
       role="radiogroup"
       aria-label="Page layer"
-      className="fixed bottom-4 left-1/2 z-40 flex -translate-x-1/2 items-center gap-1 rounded-full border border-rule bg-sheet/95 p-1 shadow-sheet backdrop-blur"
+      className="fixed bottom-4 left-1/2 z-40 flex -translate-x-1/2 items-center gap-1 rounded-full border border-rule bg-sheet/95 p-1 shadow-sheet backdrop-blur sm:left-auto sm:right-6 sm:translate-x-0"
     >
       <span className="hidden pl-3 pr-1 text-xs text-graphite sm:inline">View page as</span>
       {OPTIONS.map((o) => (

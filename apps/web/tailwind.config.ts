@@ -9,7 +9,9 @@ import type { Config } from 'tailwindcss';
  *  marker        : highlighter yellow = "invisible to a human, visible to a parser"
  */
 const config: Config = {
-  content: ['./app/**/*.{ts,tsx}', './components/**/*.{ts,tsx}'],
+  // lib/ composes the layer demo classes (text-transparent among them); leaving it
+  // out silently emptied the print layer.
+  content: ['./app/**/*.{ts,tsx}', './components/**/*.{ts,tsx}', './lib/**/*.{ts,tsx}'],
   theme: {
     extend: {
       colors: {

@@ -212,7 +212,9 @@ async def rank(req: RankRequest) -> RankResponse:
 
     outcomes = await asyncio.gather(
         *(score_one(resume) for resume in req.resumes), return_exceptions=True)
-    failure = next((o for o in outcomes if isinstance(o, BaseException)), None)
+    # Exception, not BaseException: a cancelled request must propagate cancellation
+    # instead of being reported as a provider failure.
+    failure = next((o for o in outcomes if isinstance(o, Exception)), None)
     if failure is not None:
         logger.error("rank failed", exc_info=failure)
         raise HTTPException(502, f"LLM scoring failed: {failure}")

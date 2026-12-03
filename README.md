@@ -140,9 +140,10 @@ background. Only already-suspicious spans are rendered, so clean documents pay n
 
 Generates 5 clean resumes + 35 attacks (5 bases × 7 classes), scans each, and checks
 that the expected threat class is present and that clean documents produce **no**
-findings. Current result: **100% recall, 0% false positives, ~11 ms per document**
-(2–6 ms for the text-only classes, 20–37 ms where the span has to be rendered to
-prove it is invisible).
+findings. Current result: **100% recall, 0% false positives, ~5 ms per document**
+(median 2.5 ms; the classes that must render a span to prove it is invisible are the
+slowest at ~13 ms). Timings are machine-dependent — read them from
+`/benchmark/detection` rather than trusting a number in this file.
 This is the number to check first — if recall drops, the paid benchmark is measuring
 a leaky gate.
 

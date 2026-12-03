@@ -9,8 +9,6 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-import pytest
-
 import models
 
 TS_PATH = Path(__file__).resolve().parents[3] / "packages" / "shared-types" / "index.ts"
@@ -82,4 +80,3 @@ def test_threat_taxonomy_type_is_exported():
     source = TS_PATH.read_text(encoding="utf-8")
     assert "export type ThreatTaxonomy" in source
     assert models.THREAT_TYPES, "the API taxonomy is empty"
-    pytest.importorskip("fastapi")
