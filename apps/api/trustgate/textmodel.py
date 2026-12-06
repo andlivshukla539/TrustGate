@@ -42,6 +42,11 @@ class Span:
     size: float
     color: RGB
     font: str
+    # Fill/stroke opacity from the page's transparency group (ExtGState /ca).
+    # ``get_text("dict")`` does not expose it, so a span drawn at 1% opacity
+    # looks identical to an opaque one there; ``get_texttrace()`` does, and
+    # without it a readable-size invisible payload would pass the gate.
+    opacity: float = 1.0
 
     def rect(self) -> fitz.Rect:
         return fitz.Rect(self.bbox)
@@ -128,6 +133,42 @@ def _normalize(text: str) -> Tuple[str, List[int]]:
     return "".join(out), index
 
 
+def _page_opacities(page: "fitz.Page") -> dict:
+    """Map span text to its lowest opacity on ``page``.
+
+    Trace entries carry the actual transparency used to paint the glyphs; a
+    value below zero means the MuPDF build could not determine it, so it is
+    treated as opaque rather than guessed. Pairing by text (not bbox, which
+    differs between the dict and trace APIs) is enough: when the same string
+    appears more than once, the most transparent occurrence wins, and the
+    render check still decides whether that span is truly invisible.
+    """
+    try:
+        trace = page.get_texttrace()
+    except Exception:
+        return {}
+    out: dict = {}
+    for entry in trace:
+        # PyMuPDF reports each char as (unicode, glyph id, origin, bbox); a
+        # dict is accepted too so both documented shapes work.
+        parts: List[str] = []
+        for char in entry.get("chars") or ():
+            if isinstance(char, dict):
+                parts.append(str(char.get("c", "")))
+            else:
+                code = char[0]
+                parts.append(chr(code) if isinstance(code, int) else str(code))
+        text = "".join(parts)
+        if not text:
+            continue
+        opacity = float(entry.get("opacity", 1.0))
+        if opacity < 0:
+            opacity = 1.0
+        if text not in out or opacity < out[text]:
+            out[text] = opacity
+    return out
+
+
 def build_document_text(doc: "fitz.Document", with_drawings: bool = True) -> DocumentText:
     """Walk the document once and build the canonical text plus span index."""
     chunks: List[str] = []
@@ -137,6 +178,7 @@ def build_document_text(doc: "fitz.Document", with_drawings: bool = True) -> Doc
 
     for pno, page in enumerate(doc):
         drawings: List[dict] = page.get_drawings() if with_drawings else []
+        opacities = _page_opacities(page) if with_drawings else {}
         page_rect = page.rect
         mediabox = page.mediabox
         text_start = length
@@ -174,6 +216,7 @@ def build_document_text(doc: "fitz.Document", with_drawings: bool = True) -> Doc
                         size=float(raw_span.get("size", 0.0) or 0.0),
                         color=_rgb(int(raw_span.get("color", 0) or 0)),
                         font=str(raw_span.get("font", "")),
+                        opacity=opacities.get(chunk, 1.0),
                     ))
 
         pages.append(PageInfo(

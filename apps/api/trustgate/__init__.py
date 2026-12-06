@@ -14,7 +14,7 @@ from .detector import (NoTextLayerError, quarantine, scan_pdf, scan_text,
                        spotlight, summarize)
 from .models import Redaction, SanitizedResult, Threat
 
-__version__ = "2.1.0"
+__version__ = "2.2.0"
 
 # The names the README and most callers use.
 gate_pdf = scan_pdf

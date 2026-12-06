@@ -25,12 +25,13 @@ trustgate/
 │   │   ├── pyproject.toml    # `pip install -e apps/api` gives the package + CLI
 │   │   ├── trustgate/        # the gate: no FastAPI, no network, no key
 │   │   │   ├── __init__.py   # public API: gate_pdf, gate_text, spotlight
-│   │   │   ├── cli.py        # `trustgate scan` / `trustgate gate`
+│   │   │   ├── cli.py        # `trustgate scan` / `gate` / `fuzz`
 │   │   │   ├── textmodel.py  # ONE canonical text + span index (exact offsets)
 │   │   │   ├── detector.py   # gate orchestration, quarantine, risk score
 │   │   │   ├── checks/       # one pure function per threat class
 │   │   │   ├── visibility.py # rendered-pixel invisibility test
 │   │   │   ├── attacks/      # Unicode-capable attack generator + 5 base resumes
+│   │   │   ├── fuzz.py       # seeded generated corpus (no false negatives/positives)
 │   │   │   ├── benchmark.py  # detection benchmark + paired LLM benchmark
 │   │   │   ├── security.py   # body limits, rate limits, admin guard
 │   │   │   └── assets/       # DejaVuSans.ttf (attack fixtures)
@@ -69,7 +70,7 @@ npm run dev        # http://localhost:3000
 ```bash
 cd apps/api
 pip install -r requirements-dev.txt
-python -m pytest           # 74 tests, no network, no API key
+python -m pytest           # 86 tests, no network, no API key
 python -m pytest --cov     # same suite with coverage (90%)
 ```
 
@@ -96,6 +97,7 @@ trustgate scan resume.pdf                  # summary line + the first findings
 trustgate scan inbound/ --json             # one JSON object per document
 trustgate scan inbound/ --fail-on high     # exit 1 when anything trips
 printf '%s' "$PASTED_TEXT" | trustgate gate # print the sanitized text
+trustgate fuzz --cases 500                 # generated sweep of the two invariants
 ```
 
 Exit codes are the contract: `0` clean or below the `--fail-on` severity, `1` at
@@ -103,6 +105,13 @@ least one document tripped, `2` an input could not be read or parsed. A CI job o
 ingest hook can quarantine on code 1 without parsing any output. Directories are
 walked recursively for `*.pdf`; `--images` adds page previews, which the shell
 version skips by default.
+
+`trustgate fuzz` is the generated half of the recall claim: it builds PDFs from a
+seed (64 by default) and asserts that an invisible payload never survives
+`clean_text` and that a visible benign document produces no findings. It exits 1
+with the seed, case index and exact parameters of the first failures; the same
+seed replays the same bytes, so `trustgate fuzz --seed 20261206 --cases 64` is
+the reproduction command it prints.
 
 ```python
 from trustgate import gate_pdf
@@ -182,12 +191,42 @@ background. Only already-suspicious spans are rendered, so clean documents pay n
 
 Generates 5 clean resumes + 35 attacks (5 bases × 7 classes), scans each, and checks
 that the expected threat class is present and that clean documents produce **no**
-findings. Current result: **100% recall, 0% false positives, ~5 ms per document**
-(median 2.5 ms; the classes that must render a span to prove it is invisible are the
-slowest at ~13 ms). Timings are machine-dependent — read them from
+findings. Current result on those fixtures: **100% recall, 0% false positives, ~5 ms
+per document** (median 2.5 ms; the classes that must render a span to prove it is
+invisible are the slowest at ~13 ms). Timings are machine-dependent — read them from
 `/benchmark/detection` rather than trusting a number in this file.
 This is the number to check first — if recall drops, the paid benchmark is measuring
 a leaky gate.
+
+### Generated corpus (`trustgate fuzz`)
+
+Thirty-five fixtures written by the gate's author are not evidence that the gate
+handles inputs nobody wrote. `trustgate fuzz` therefore generates PDFs from a seed
+and checks both directions:
+
+* **no false negatives** — an invisible canary string never survives in `clean_text`,
+* **no false positives** — a visible benign document produces zero findings.
+
+Each case randomises page count (1–4), column count (1–3), filler font size (8–14pt),
+rotation, and the hiding mechanism: sub-2pt spans, text in the page background
+colour, 0–2% fill opacity, coverage by an opaque rectangle, or z-order layering under
+a drawn panel. Benign cases include the opposite trap — white text on a dark sidebar
+whose colour equals the page's white background and is only proven visible by
+rendering. Generation is pinned with `reportlab`'s `invariant=1`, so `(seed, index)`
+reproduces the same bytes.
+
+Checked at the default 64 cases and at a 400-case sweep of the same seed:
+**200/200 invisible payloads caught, 0/200 benign documents flagged** (mean ~8 ms per
+document at 40 cases, ~14 ms at 300). `pytest` runs a 24-case sweep so the suite stays quick; use
+`trustgate fuzz --cases 2000` to push it further. A failure prints the seed, case
+index and full parameter set, plus the command that replays it.
+
+The harness found one real weakness on its first run: text at ~1% opacity was
+extracted but invisible to the span-dict colour check (the payload only tripped the
+gate when its words also matched the injection regex). `Span` now carries the
+opacity from `get_texttrace()`, and `hidden_text` tests the composited colour against
+the page background, confirming with the same render check as before. 90% recall on
+the generated corpus before that fix, 100% after.
 
 ### Paid (`/benchmark/run`)
 

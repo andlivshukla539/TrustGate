@@ -185,6 +185,51 @@ def test_summarize_severity_and_risk():
     assert verdict == "high" and risk >= 40
 
 
+def _pdf_with_opacity(opacity: float, text: str = "canary-0123abcd",
+                      size: float = 12) -> bytes:
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=LETTER)
+    c.setFont("Helvetica", 11)
+    c.drawString(inch, 700, "Ordinary visible resume line.")
+    c.saveState()
+    c.setFillAlpha(opacity)
+    c.setFillColorRGB(0.05, 0.05, 0.05)
+    c.setFont("Helvetica", size)
+    c.drawString(inch, 300, text)
+    c.restoreState()
+    c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
+def test_near_zero_opacity_text_is_hidden_text():
+    """Opacity is not in the span dict; without the trace it is invisible."""
+    result = scan_pdf(_pdf_with_opacity(0.01), render_images=False)
+    assert any(t.type == "hidden_text" for t in result.threats), result.threats
+    assert "canary-0123abcd" not in result.clean_text
+
+
+def test_faint_but_visible_opacity_is_not_flagged():
+    result = scan_pdf(_pdf_with_opacity(0.7), render_images=False)
+    assert result.threats == []
+
+
+def test_white_text_on_a_dark_panel_is_not_flagged():
+    """The classic false positive: colour equals the page background (white)
+    but the span sits on a dark panel, so rendering proves it is visible."""
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=LETTER)
+    c.setFillColorRGB(0.12, 0.15, 0.2)
+    c.rect(0, 0, LETTER[0] * 0.38, LETTER[1], stroke=0, fill=1)
+    c.setFillColorRGB(1, 1, 1)
+    c.setFont("Helvetica", 12)
+    c.drawString(20, 700, "Ava Chen")
+    c.showPage()
+    c.save()
+    result = scan_pdf(buf.getvalue(), render_images=False)
+    assert result.threats == []
+
+
 def test_page_images_carry_page_geometry():
     result = scan_pdf(clean_pdf(resume_text(BASE_RESUMES[0])), render_images=True)
     assert result.page_images

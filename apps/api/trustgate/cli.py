@@ -19,6 +19,7 @@ from typing import Iterable, List, Optional, Sequence
 
 from . import __version__, gate_pdf, gate_text
 from .detector import NoTextLayerError
+from .fuzz import DEFAULT_CASES, DEFAULT_SEED, run_fuzz
 from .models import SanitizedResult
 
 SEVERITY_RANK = {"low": 0, "medium": 1, "high": 2, "critical": 3}
@@ -115,6 +116,20 @@ def _gate(args: argparse.Namespace) -> int:
     return EXIT_FINDINGS if _trips(result, args.fail_on) else EXIT_CLEAN
 
 
+def _fuzz(args: argparse.Namespace) -> int:
+    try:
+        report = run_fuzz(cases=args.cases, seed=args.seed,
+                          fail_fast=args.fail_fast)
+    except (RuntimeError, ValueError) as exc:
+        print(f"trustgate: fuzz: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    if args.json:
+        print(json.dumps(report.as_dict(), indent=2))
+    else:
+        print(report.summary())
+    return EXIT_CLEAN if report.passed else EXIT_FINDINGS
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="trustgate",
@@ -144,6 +159,18 @@ def build_parser() -> argparse.ArgumentParser:
     gate.add_argument("--fail-on", choices=["none", *SEVERITY_RANK], default="none",
                       help="exit 1 at or above this severity (default: none)")
     gate.set_defaults(handler=_gate)
+
+    fuzz = commands.add_parser(
+        "fuzz", help="generated adversarial sweep: invisible payloads vs visible documents")
+    fuzz.add_argument("--cases", type=int, default=DEFAULT_CASES,
+                      help=f"how many documents to generate (default: {DEFAULT_CASES})")
+    fuzz.add_argument("--seed", type=int, default=DEFAULT_SEED,
+                      help=f"generator seed; the same seed replays the same cases "
+                           f"(default: {DEFAULT_SEED})")
+    fuzz.add_argument("--json", action="store_true", help="full report as JSON")
+    fuzz.add_argument("--fail-fast", action="store_true",
+                      help="stop at the first violated invariant")
+    fuzz.set_defaults(handler=_fuzz)
     return parser
 
 
