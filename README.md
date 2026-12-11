@@ -21,11 +21,15 @@ coordinates that prove it.
 
 | Hero | Threat Taxonomy |
 | --- | --- |
-| ![TrustGate Hero](docs/screenshots/01-hero.jpg) | ![Threat Taxonomy](docs/screenshots/02-threats.png) |
+| ![TrustGate Hero](docs/screenshots/01-hero.png) | ![Threat Taxonomy](docs/screenshots/02-threats.png) |
 
 | PDF Scanner | Candidate Ranking |
 | --- | --- |
 | ![PDF Scanner](docs/screenshots/03-scan.png) | ![Candidate Ranking](docs/screenshots/04-ranking.png) |
+
+| Live Benchmark | Benchmark Dashboard |
+| --- | --- |
+| ![Live Benchmark](docs/screenshots/06-benchmark.png) | ![Benchmark Dashboard](docs/screenshots/07-dashboard.png) |
 
 | Architecture |
 | --- |
@@ -86,7 +90,7 @@ npm run dev        # http://localhost:3000
 ```bash
 cd apps/api
 pip install -r requirements-dev.txt
-python -m pytest           # 86 tests, no network, no API key
+python -m pytest           # 88 tests, no network, no API key
 python -m pytest --cov     # same suite with coverage (90%)
 ```
 
@@ -189,8 +193,8 @@ prompt = result.clean_text             # threats removed, sections spotlighted
 
 The base install needs no FastAPI, no server, no key and makes no network call.
 
-**The job description is untrusted prompt text too.** `/score`, `/score-pdf` and
-`/rank` run it through the same text checks, spotlight it, and return the findings
+**The job description is untrusted prompt text too.** `/score`, `/score-pdf`, `/rank` and
+`/rank-pdfs` run it through the same text checks, spotlight it, and return the findings
 as `job_description_gate`, so a poisoned posting is visible instead of being obeyed
 from the trusted half of the prompt.
 
@@ -205,6 +209,7 @@ from the trusted half of the prompt.
 | POST | `/score` | Score text; `use_gate` actually runs the checks and quarantines first. |
 | POST | `/score-pdf` | PDF → gate → score in one call. |
 | POST | `/rank` | Rank a pool; each item reports `threats_detected` and `risk_score`. |
+| POST | `/rank-pdfs` | Upload 1–10 PDFs, gate each one, and rank the pool against the job description. |
 | GET | `/benchmark` | Cached paid benchmark (`{available, summary}` — never runs the model). |
 | GET | `/benchmark/detection` | Deterministic recall / false-positive benchmark. |
 | POST | `/benchmark/run` | Start the paid benchmark (admin only, single-flight). |
@@ -280,11 +285,12 @@ whose colour equals the page's white background and is only proven visible by
 rendering. Generation is pinned with `reportlab`'s `invariant=1`, so `(seed, index)`
 reproduces the same bytes.
 
-Checked at the default 64 cases and at a 400-case sweep of the same seed:
-**200/200 invisible payloads caught, 0/200 benign documents flagged** (mean ~8 ms per
-document at 40 cases, ~14 ms at 300). `pytest` runs a 24-case sweep so the suite stays quick; use
-`trustgate fuzz --cases 2000` to push it further. A failure prints the seed, case
-index and full parameter set, plus the command that replays it.
+Checked at the default 64 cases, at a 400-case sweep of seed `20261206`, and at a
+**2000-case sweep of seed `424242`: 1000/1000 invisible payloads caught (100% recall),
+0/1000 benign documents flagged, mean 9.2 ms per document**. `pytest` runs a 24-case
+sweep so the suite stays quick; use `trustgate fuzz --cases 2000 --seed <seed>` to push
+it further. A failure prints the seed, case index and full parameter set, plus the
+command that replays it.
 
 The harness found one real weakness on its first run: text at ~1% opacity was
 extracted but invisible to the span-dict colour check (the payload only tripped the
