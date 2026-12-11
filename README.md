@@ -3,6 +3,8 @@
 Deterministic pre-LLM gate for adversarial resumes, plus a hardened scoring pipeline
 and two benchmarks that measure the thing the gate claims to do.
 
+**Live demo:** [https://trust-gate-kappa.vercel.app/](https://trust-gate-kappa.vercel.app/)
+
 ```
 PDF bytes ──▶ [ DETERMINISTIC GATE ] ──▶ clean_text (quarantined + spotlighted)
                  zero LLM calls                    │
@@ -14,6 +16,20 @@ PDF bytes ──▶ [ DETERMINISTIC GATE ] ──▶ clean_text (quarantined + s
 The gate answers one question with code only: **is what the parser extracts different
 from what a human sees?** Every finding carries the exact character offsets and page
 coordinates that prove it.
+
+## Screenshots
+
+| Hero | Threat Taxonomy |
+| --- | --- |
+| ![TrustGate Hero](docs/screenshots/01-hero.jpg) | ![Threat Taxonomy](docs/screenshots/02-threats.png) |
+
+| PDF Scanner | Candidate Ranking |
+| --- | --- |
+| ![PDF Scanner](docs/screenshots/03-scan.png) | ![Candidate Ranking](docs/screenshots/04-ranking.png) |
+
+| Architecture |
+| --- |
+| ![Architecture](docs/screenshots/05-architecture.png) |
 
 ## Layout
 
