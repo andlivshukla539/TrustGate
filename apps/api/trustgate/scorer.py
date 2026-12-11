@@ -14,7 +14,7 @@ import os
 import time
 from pathlib import Path
 from typing import Any, Optional
-
+from threading import Lock
 from dotenv import load_dotenv
 from openai import OpenAI, RateLimitError
 
@@ -22,6 +22,7 @@ from .models import ScoreResponse
 from .paths import data_dir
 
 LOG_DIR = data_dir() / "logs"
+_LOG_LOCK = Lock()
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 load_dotenv()
@@ -76,10 +77,11 @@ def _log_call(prompt_hash: str, tokens: Optional[int], latency_ms: float,
             "raw_response": raw[:4000],
         }
         path = logdir / "llm_calls.jsonl"
+        with _LOG_LOCK:
         # One rotation keeps the audit trail without an unbounded file.
-        if path.exists() and path.stat().st_size > MAX_LOG_BYTES:
+         if path.exists() and path.stat().st_size > MAX_LOG_BYTES:
             path.replace(logdir / "llm_calls.jsonl.1")
-        with open(path, "a", encoding="utf-8") as handle:
+         with open(path, "a", encoding="utf-8") as handle:
             handle.write(json.dumps(entry) + "\n")
     except OSError as exc:  # logging must never break scoring
         logger.warning("could not write llm log: %s", exc)
@@ -118,6 +120,10 @@ def _extract_json(text: str) -> dict:
     raise ValueError(f"LLM returned truncated JSON: {text[:200]}")
 
 
+
+MAX_RATE_LIMIT_RETRIES = 5
+
+
 def _clamp(value: Any, default: float = 0.0) -> float:
     try:
         number = float(value)
@@ -128,8 +134,15 @@ def _clamp(value: Any, default: float = 0.0) -> float:
     return max(0.0, min(100.0, number))
 
 
-MAX_RATE_LIMIT_RETRIES = 5
+def _as_str_list(value: Any, limit: int = 12) -> list[str]:
+    if isinstance(value, str):
+        return [value.strip()] if value.strip() else []
+    if isinstance(value, list):
+        return [str(item) for item in value[:limit]]
+    return []
 
+
+MAX_RATE_LIMIT_RETRIES = int(os.getenv("TRUSTGATE_RATE_LIMIT_RETRIES", "2"))
 
 def _rate_limit_delay(exc: RateLimitError, attempt: int) -> Optional[float]:
     """Seconds to wait before retrying a transient 429, or None for billing errors."""
@@ -140,10 +153,10 @@ def _rate_limit_delay(exc: RateLimitError, attempt: int) -> Optional[float]:
     retry_after = headers.get("retry-after") or headers.get("Retry-After")
     if retry_after:
         try:
-            return max(1.0, min(65.0, float(retry_after)))
+            return max(1.0, min(15.0, float(retry_after)))
         except ValueError:
             pass
-    return min(60.0, 5.0 * (2 ** attempt))
+    return min(15.0, 2.0 * (2 ** attempt))
 
 
 def score_resume(job_description: str, prepared_text: str) -> ScoreResponse:
@@ -166,6 +179,7 @@ def score_resume(job_description: str, prepared_text: str) -> ScoreResponse:
                 {"role": "user", "content": user},
             ],
             "max_tokens": MAX_OUTPUT_TOKENS,
+            "response_format": {"type": "json_object"},
         }
         # Gemini 3+ models deprecate sampling parameters like temperature=0.
         if not MODEL.startswith("gemini-"):
@@ -200,11 +214,12 @@ def score_resume(job_description: str, prepared_text: str) -> ScoreResponse:
 
         return ScoreResponse(
             skills_match=skills,
+
             experience_score=experience,
             education_score=education,
             overall=overall,
             rationale=[str(item) for item in (data.get("rationale") or [])][:12],
-            flags=[str(item) for item in (data.get("flags") or [])][:12],
+            flags=_as_str_list(data.get("flags")),
         )
     except Exception as exc:
         latency = (time.time() - started) * 1000

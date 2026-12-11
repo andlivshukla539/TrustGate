@@ -28,6 +28,7 @@ export default function ScanDemo() {
   const [busy, setBusy] = useState(false);
   const [sampling, setSampling] = useState(false);
   const [file, setFile] = useState<File | null>(null);
+  const [jd, setJd] = useState(JD);
   const [dragging, setDragging] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -68,7 +69,7 @@ export default function ScanDemo() {
       // Scoring is a second, separate call: if the model is not configured the
       // scan result must still be shown instead of being thrown away.
       try {
-        const sc = await scorePdf(JD, f);
+        const sc = await scorePdf(jd, f);
         setScore(sc);
         setStage(6);
       } catch (scoreError) {
@@ -86,7 +87,28 @@ export default function ScanDemo() {
       clearInterval(tick);
       setBusy(false);
     }
-  }, []);
+  }, [jd]);
+
+  const rescore = useCallback(async () => {
+    if (!file || busy) return;
+    setBusy(true);
+    setError(null);
+    setNote(null);
+    setStage(5);
+    try {
+      const sc = await scorePdf(jd, file);
+      setScore(sc);
+      setStage(6);
+    } catch (scoreError) {
+      setError(
+        scoreError instanceof Error
+          ? `Scoring unavailable: ${scoreError.message}`
+          : 'Scoring unavailable.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  }, [file, busy, jd]);
 
   const pick = (f?: File) => {
     if (!f) return;
@@ -199,11 +221,77 @@ export default function ScanDemo() {
           {error && <p className="rounded-lg bg-flag-wash px-3 py-2 font-mono text-xs text-flag">{error}</p>}
           {note && !error && <p className="text-xs leading-relaxed text-graphite">{note}</p>}
 
+          <div>
+            <div className="mb-1.5 flex items-center justify-between">
+              <label htmlFor="scan-jd" className="text-xs font-semibold text-graphite">
+                Job description (also gated)
+              </label>
+              {jd !== JD && (
+                <button
+                  type="button"
+                  className="text-xs font-medium text-gate hover:underline"
+                  onClick={() => setJd(JD)}
+                >
+                  Reset JD
+                </button>
+              )}
+            </div>
+            <textarea
+              id="scan-jd"
+              rows={3}
+              value={jd}
+              onChange={(e) => setJd(e.target.value)}
+              className="w-full rounded-lg border border-rule bg-desk/50 p-2.5 text-xs leading-relaxed text-ink focus:border-gate focus:outline-none"
+              placeholder="Paste the job description to score against…"
+            />
+            {file && (
+              <button
+                type="button"
+                onClick={rescore}
+                disabled={busyAny || !jd.trim()}
+                className="btn-ghost mt-2 w-full !py-1.5 text-xs"
+              >
+                {busy ? 'Scoring…' : 'Score with this JD'}
+              </button>
+            )}
+          </div>
+
           <ScanTimeline active={stage} skipped={note !== null} />
 
           {score && (
-            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex justify-center pt-2">
-              <ScoreGauge value={score.overall} label="Gate-protected score" danger={score.flags.length > 0} />
+            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-4 pt-2">
+              <div className="flex justify-center">
+                <ScoreGauge value={score.overall} label="Gate-protected score" danger={score.flags.length > 0} />
+              </div>
+              <dl className="grid grid-cols-3 gap-2 rounded-xl bg-desk/70 p-3 text-center">
+                <div>
+                  <dt className="text-[11px] text-graphite">Skills</dt>
+                  <dd className="font-mono text-sm font-bold">{Math.round(score.skills_match)}</dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] text-graphite">Experience</dt>
+                  <dd className="font-mono text-sm font-bold">{Math.round(score.experience_score)}</dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] text-graphite">Education</dt>
+                  <dd className="font-mono text-sm font-bold">{Math.round(score.education_score)}</dd>
+                </div>
+              </dl>
+              {score.job_description_gate && score.job_description_gate.threats.length > 0 && (
+                <div className="rounded-lg border border-flag/30 bg-flag-wash p-3 text-xs text-flag">
+                  <p className="font-semibold">
+                    Job description had {score.job_description_gate.threats.length} threat
+                    {score.job_description_gate.threats.length === 1 ? '' : 's'} quarantined before scoring.
+                  </p>
+                </div>
+              )}
+              {score.rationale.length > 0 && (
+                <ul className="space-y-1 text-xs text-graphite">
+                  {score.rationale.slice(0, 3).map((item, i) => (
+                    <li key={i}>• {item}</li>
+                  ))}
+                </ul>
+              )}
             </motion.div>
           )}
         </div>

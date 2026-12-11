@@ -10,13 +10,14 @@ import os
 import time
 from functools import lru_cache
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query,Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 
 from trustgate import __version__
 from trustgate.benchmark import (benchmark_status, run_detection_benchmark,
                        start_benchmark)
-from trustgate.detector import NoTextLayerError, scan_pdf, scan_text, spotlight
+from trustgate.detector import (NoTextLayerError, extract_pdf_text, scan_pdf,
+                               scan_text, spotlight)
 from trustgate.models import (BenchmarkEnvelope, BenchmarkStatus, DemoCandidate,
                     DemoPool, DetectionSummary, GateTextRequest, RankItem,
                     RankRequest, RankResponse, SanitizedResult, ScanResponse,
@@ -129,7 +130,7 @@ async def scan(file: UploadFile = File(...),
         # PyMuPDF parsing and rendering are CPU-bound and blocking: run them off
         # the event loop so one upload cannot stall every other request.
         result = await asyncio.to_thread(scan_pdf, data, render_images=render_images)
-    except NoTextLayerError as exc:
+    except (NoTextLayerError,ValueError,RuntimeError) as exc:
         raise HTTPException(422, str(exc))
     except ValueError as exc:
         raise HTTPException(422, str(exc))
@@ -160,18 +161,16 @@ async def score(req: ScoreRequest) -> ScoreResponse:
     """Score plain text. With ``use_gate`` the text is actually gated first."""
     jd_gate = gate_job_description(req.job_description)
     sanitized = scan_text(req.resume_text) if req.use_gate else None
-    prepared_text = sanitized.clean_text if sanitized else req.resume_text
+    prepared_text = spotlight(sanitized.clean_text) if sanitized else req.resume_text
     try:
         result = await asyncio.to_thread(
-            score_resume, spotlight(jd_gate.clean_text),
-            spotlight(prepared_text))
-    except Exception as exc:
+            score_resume, spotlight(jd_gate.clean_text), prepared_text)
+    except Exception:
         logger.exception("score failed")
-        raise HTTPException(502, f"LLM scoring failed: {exc}")
+        raise HTTPException(502, "LLM scoring failed. Please try again later.")
     result.sanitized = sanitized
     result.job_description_gate = jd_gate
     return result
-
 
 @app.post("/score-pdf", response_model=ScoreResponse)
 async def score_pdf(job_description: str = Form(..., max_length=20_000),
@@ -193,7 +192,7 @@ async def score_pdf(job_description: str = Form(..., max_length=20_000),
             spotlight(sanitized.clean_text))
     except Exception as exc:
         logger.exception("score-pdf failed")
-        raise HTTPException(502, f"LLM scoring failed: {exc}")
+        raise HTTPException(502, f"LLM scoring failed.Please try again later.")
     result.sanitized = sanitized
     result.job_description_gate = jd_gate
     return result
@@ -236,7 +235,7 @@ async def rank(req: RankRequest) -> RankResponse:
     failure = next((o for o in outcomes if isinstance(o, Exception)), None)
     if failure is not None:
         logger.error("rank failed", exc_info=failure)
-        raise HTTPException(502, f"LLM scoring failed: {failure}")
+        raise HTTPException(502, f"LLM scoring failed.Please try again later.")
 
     items: list[RankItem] = [o for o in outcomes if isinstance(o, RankItem)]
     items.sort(key=lambda item: item.overall, reverse=True)
@@ -244,6 +243,68 @@ async def rank(req: RankRequest) -> RankResponse:
         item.rank = position
     return RankResponse(ranked=items,
                         gate_enabled=all(r.use_gate for r in req.resumes),
+                        job_description_gate=jd_gate)
+
+
+MAX_RANK_PDFS = 10
+
+
+@app.post("/rank-pdfs", response_model=RankResponse)
+async def rank_pdfs(job_description: str = Form(..., max_length=20_000),
+                    use_gate: bool = Form(True),
+                    files: list[UploadFile] = File(...)) -> RankResponse:
+    """Upload and rank multiple PDF resumes against a job description."""
+    if not files or len(files) > MAX_RANK_PDFS:
+        raise HTTPException(422, f"Upload between 1 and {MAX_RANK_PDFS} PDF files.")
+
+    uploads: list[tuple[str, bytes]] = []
+    for f in files:
+        data = await read_limited(f, MAX_UPLOAD_BYTES)
+        if not data.startswith(b"%PDF"):
+            raise HTTPException(422, f"{f.filename or 'Uploaded file'} is not a PDF.")
+        uploads.append((f.filename or "resume.pdf", data))
+
+    jd_gate = gate_job_description(job_description)
+    prepared_jd = spotlight(jd_gate.clean_text)
+    slots = asyncio.Semaphore(RANK_CONCURRENCY)
+
+    async def process_one(filename: str, data: bytes) -> RankItem:
+        async with slots:
+            try:
+                if use_gate:
+                    sanitized = await asyncio.to_thread(scan_pdf, data, render_images=False)
+                    prepared = spotlight(sanitized.clean_text)
+                    threats_detected = len(sanitized.threats)
+                    risk_score = sanitized.risk_score
+                else:
+                    prepared = await asyncio.to_thread(extract_pdf_text, data)
+                    threats_detected = 0
+                    risk_score = 0.0
+            except (NoTextLayerError, ValueError, RuntimeError) as exc:
+                raise HTTPException(422, f"{filename}: {exc}")
+
+            try:
+                score_value = await asyncio.to_thread(score_resume, prepared_jd, prepared)
+            except Exception as exc:
+                logger.exception("rank-pdfs scoring failed for %s", filename)
+                raise HTTPException(502, "LLM scoring failed. Please try again later.") from exc
+
+        return RankItem(
+            filename=filename,
+            overall=score_value.overall,
+            rank=0,
+            threats_detected=threats_detected,
+            risk_score=risk_score,
+        )
+
+    items: list[RankItem] = list(
+        await asyncio.gather(*(process_one(name, data) for name, data in uploads))
+    )
+    items.sort(key=lambda item: item.overall, reverse=True)
+    for position, item in enumerate(items, start=1):
+        item.rank = position
+    return RankResponse(ranked=items,
+                        gate_enabled=use_gate,
                         job_description_gate=jd_gate)
 
 
@@ -267,13 +328,15 @@ def benchmark() -> BenchmarkEnvelope:
 
 
 @app.get("/benchmark/detection", response_model=DetectionSummary)
-def benchmark_detection(force: bool = False) -> DetectionSummary:
+def benchmark_detection(request:Request,force:bool=False) -> DetectionSummary:
     """Deterministic recall / false-positive benchmark. No LLM, no cost."""
+    if force:
+        require_admin(request)
     try:
         return run_detection_benchmark(force=force)
     except Exception as exc:
         logger.exception("detection benchmark failed")
-        raise HTTPException(500, f"Detection benchmark failed: {exc}")
+        raise HTTPException(500, "Detection benchmark failed.")
 
 
 @app.post("/benchmark/run", response_model=BenchmarkStatus,

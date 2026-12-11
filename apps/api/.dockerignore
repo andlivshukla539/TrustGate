@@ -1,0 +1,20 @@
+# Never bake a checkout's environment, secrets or runtime artifacts into the image.
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+tests/
+logs/
+benchmark_checkpoint.json
+benchmark_results.json
+benchmark_detection.json
+.env
+.env.*
+!.env.example
+Dockerfile
+.dockerignore

@@ -87,6 +87,55 @@ cd apps/web
 npm run smoke     # API :8000, web :3000; never touches a paid endpoint
 ```
 
+## Deploy
+
+The two services have different hosting needs: the web app is prerendered HTML that
+only makes `fetch` calls, while the API parses and renders PDFs on CPU and writes
+runtime artifacts.
+
+### Web → Vercel
+
+Import the repo and set **Root Directory** to `apps/web` (framework Next.js, build
+`npm run build`). Set `NEXT_PUBLIC_API_URL` to the API origin — it is inlined at
+build time, so changing it needs a redeploy — and add the same origin to the API's
+`CORS_ORIGINS`, because the browser calls the API cross-origin.
+
+### API → container host (recommended)
+
+`apps/api/Dockerfile` builds the service; the only required input is a provider key.
+Mount a volume at `/data` (the default `TRUSTGATE_DATA_DIR`) so the benchmark
+results, the detection cache and `llm_calls.jsonl` outlive the container:
+
+```bash
+docker build -t trustgate-api apps/api
+docker run --rm -p 8000:8000 -v trustgate-data:/data \
+  -e CORS_ORIGINS=https://your-web.vercel.app \
+  -e GEMINI_API_KEY=... \
+  -e TRUSTGATE_ADMIN_TOKEN=... \
+  trustgate-api
+```
+
+Behind a proxy or load balancer, set `TRUSTGATE_TRUSTED_PROXIES` to the proxy
+addresses, or every request will look like it came from the proxy.
+
+### API → Vercel (demo only)
+
+`apps/api/vercel.json` is included, and Vercel builds the FastAPI app from `main.py`
+as one function. Three serverless facts shape the environment:
+
+- The filesystem is read-only except `/tmp`, so set `TRUSTGATE_DATA_DIR=/tmp`. The
+detection cache and benchmark results then live per instance and do not survive a
+cold start.
+- Request and response bodies are capped at 4.5 MB. Lower `TRUSTGATE_MAX_UPLOAD_BYTES`
+to `4194304` and `TRUSTGATE_MAX_PREVIEW_PAGES` to `3`, or call
+`/scan?render_images=false`; `/rank-pdfs` with several resumes cannot fit at all.
+- `POST /benchmark/run` does not work there: it returns before the background run
+finishes and the instance is frozen. Run the paid benchmark on a container host or
+locally.
+
+Rate limiting also degrades: the caller address is the edge proxy's, so all visitors
+share one bucket unless that proxy is listed in `TRUSTGATE_TRUSTED_PROXIES`.
+
 ## Use it as a library or from a shell
 
 The gate is a package; the HTTP service is one consumer of it.

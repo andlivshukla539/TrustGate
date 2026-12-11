@@ -11,6 +11,7 @@ the intended allowance.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -35,15 +36,22 @@ CHUNK = 64 * 1024
 TRUSTED_PROXIES = tuple(p.strip() for p in
                         os.getenv("TRUSTGATE_TRUSTED_PROXIES", "").split(",") if p.strip())
 
+MAX_RANK_PDFS = 10
 _LIMITS = {
     "/scan": MAX_UPLOAD_BYTES,
     "/score-pdf": MAX_UPLOAD_BYTES + 64 * 1024,
+    "/rank-pdfs": MAX_UPLOAD_BYTES * MAX_RANK_PDFS + 64 * 1024,
     "/demo/attack": 8 * 1024,
 }
+def _normalize_path(path: str) -> str:
+    """Collapse parameterized routes so limits and rate rules match them."""
+    if path.startswith("/demo/attack/"):
+        return "/demo/attack"
+    return path
 
 
 def limit_for(path: str) -> int:
-    return _LIMITS.get(path, MAX_JSON_BYTES)
+    return _LIMITS.get(_normalize_path(path), MAX_JSON_BYTES)
 
 
 def client_ip(scope) -> str:
@@ -189,6 +197,7 @@ class RateLimitMiddleware:
         ("POST", "/score-pdf"): (int(os.getenv("TRUSTGATE_RATE_SCORE", "30")), 60),
         ("POST", "/gate/text"): (int(os.getenv("TRUSTGATE_RATE_SCORE", "30")), 60),
         ("POST", "/rank"): (int(os.getenv("TRUSTGATE_RATE_RANK", "10")), 60),
+        ("POST", "/rank-pdfs"): (int(os.getenv("TRUSTGATE_RATE_RANK", "10")), 60),
         ("POST", "/benchmark/run"): (int(os.getenv("TRUSTGATE_RATE_BENCH", "1")), 300),
         ("POST", "/demo/attack"): (int(os.getenv("TRUSTGATE_RATE_DEMO", "60")), 60),
         # Reads that cost real work: a cache miss rebuilds all 40 fixtures.
@@ -205,16 +214,24 @@ class RateLimitMiddleware:
         if scope["type"] != "http" or not self.enabled:
             await self.app(scope, receive, send)
             return
-        rule = self.RULES.get((scope.get("method", ""), scope.get("path", "")))
+        raw_path = scope.get("path", "")
+        norm_path = _normalize_path(raw_path)
+        rule = self.RULES.get((scope.get("method", ""), norm_path))
         if rule is None:
             await self.app(scope, receive, send)
             return
         ip = client_ip(scope)
         limit, window = rule
-        allowed, retry_after = self.store.allow(f"{ip}:{scope['path']}", limit, window)
+        key = f"{ip}:{norm_path}"
+        if self.store._db is not None:
+            allowed, retry_after = await asyncio.to_thread(
+                self.store.allow, key, limit, window
+            )
+        else:
+            allowed, retry_after = self.store.allow(key, limit, window)
         if not allowed:
             payload = json.dumps({
-                "detail": f"Rate limit exceeded for {scope['path']} ({limit}/{window}s)."
+                "detail": f"Rate limit exceeded for {norm_path} ({limit}/{window}s)."
             }).encode()
             await send({"type": "http.response.start", "status": 429,
                         "headers": [(b"content-type", b"application/json"),
@@ -241,7 +258,7 @@ async def read_limited(upload: UploadFile, limit: int | None = None) -> bytes:
 
 
 def client_is_loopback(request: Request) -> bool:
-    host = request.client.host if request.client else ""
+    host =client_ip(request.scope)
     return host in ("127.0.0.1", "::1", "localhost", "testclient")
 
 

@@ -40,9 +40,9 @@ def detect_threats(ctx: DocumentText,
     for check in checks:
         try:
             threats.extend(check(ctx))
-        except Exception as exc:  # a failing check must never crash the gate
+        except Exception :  # a failing check must never crash the gate
             logger.warning("check %s failed: %s",
-                           getattr(check, "__module__", check), exc)
+                           getattr(check, "__module__", check))
     threats.sort(key=lambda t: (t.offsets or (-1, -1))[0])
     return threats
 
@@ -91,31 +91,44 @@ def _merge_spans(spans: List[Threat]) -> List[Threat]:
 
 
 def quarantine(text: str, threats: List[Threat]) -> Tuple[str, List[Redaction]]:
-    """Replace threatened spans with ``[QUARANTINED:<type>]`` markers.
-
-    Offsets are applied back-to-front so earlier replacements don't shift later
-    ones. Overlapping spans are merged first, and every replacement is recorded
-    with the exact text that was removed.
-    """
+    """Replace threatened spans with ``[QUARANTINED:<type>]`` markers."""
     spans = [t for t in threats if t.offsets and t.offsets[1] > t.offsets[0]]
     merged = _merge_spans(spans)
 
+    chunks: List[str] = []
     redactions: List[Redaction] = []
-    out = text
-    for threat in sorted(merged, key=lambda t: t.offsets[0], reverse=True):
-        lo, hi = threat.offsets
-        lo, hi = max(0, min(lo, len(out))), max(0, min(hi, len(out)))
+    src_pos = 0
+    out_pos = 0
+    text_len = len(text)
+
+    for threat in merged:  # already sorted by offsets[0] ascending
+        lo = max(src_pos, min(threat.offsets[0], text_len))
+        hi = max(lo, min(threat.offsets[1], text_len))
         if hi <= lo:
             continue
-        original = out[lo:hi]
-        marker = f"[QUARANTINED:{threat.type}]"
-        out = out[:lo] + marker + out[hi:]
-        redactions.append(Redaction(
-            type=threat.type, original=original[:500], replacement=marker,
-            offsets=(lo, lo + len(marker)), page=threat.page))
-    redactions.sort(key=lambda r: r.offsets[0])
-    return out, redactions
 
+        if lo > src_pos:
+            prefix = text[src_pos:lo]
+            chunks.append(prefix)
+            out_pos += len(prefix)
+
+        original = text[lo:hi]
+        marker = f"[QUARANTINED:{threat.type}]"
+        chunks.append(marker)
+        redactions.append(Redaction(
+            type=threat.type,
+            original=original[:500],
+            replacement=marker,
+            offsets=(out_pos, out_pos + len(marker)),
+            page=threat.page,
+        ))
+        out_pos += len(marker)
+        src_pos = hi
+
+    if src_pos < text_len:
+        chunks.append(text[src_pos:])
+
+    return "".join(chunks), redactions
 
 def render_page_images(doc: "fitz.Document", pages: Iterable[int]) -> List[PageImage]:
     """Render only the pages the UI needs (threat pages plus the first page).
@@ -195,23 +208,42 @@ def scan_text(text: str, checks: Sequence = TEXT_CHECKS) -> SanitizedResult:
         pages=1, page_images=[], risk_score=risk, verdict=verdict)
 
 
-def scan_pdf(pdf_bytes: bytes, render_images: bool = True,
-             max_pages: Optional[int] = None) -> SanitizedResult:
-    """The gate. Deterministic end-to-end: bytes -> SanitizedResult."""
+def _open_checked(pdf_bytes: bytes, max_pages: Optional[int] = None) -> fitz.Document:
+    """Open PDF bytes and enforce encryption, empty-doc, and page-count limits."""
     try:
         doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     except Exception as exc:
         raise ValueError(f"Not a parseable PDF: {exc}") from exc
 
     limit = max_pages or MAX_PAGES
-    with doc:
-        if doc.needs_pass:
-            raise ValueError("Encrypted PDFs are rejected.")
-        if doc.page_count == 0:
-            raise ValueError("PDF contains no pages.")
-        if doc.page_count > limit:
-            raise ValueError(
-                f"PDF has {doc.page_count} pages; the limit is {limit}.")
+    if doc.needs_pass:
+        doc.close()
+        raise ValueError("Encrypted PDFs are rejected.")
+    if doc.page_count == 0:
+        doc.close()
+        raise ValueError("PDF contains no pages.")
+    if doc.page_count > limit:
+        pages = doc.page_count
+        doc.close()
+        raise ValueError(f"PDF has {pages} pages; the limit is {limit}.")
+    return doc
+
+
+def extract_pdf_text(pdf_bytes: bytes, max_pages: Optional[int] = None) -> str:
+    """Extract raw PDF text without running threat checks (for gate-off comparisons)."""
+    with _open_checked(pdf_bytes, max_pages=max_pages) as doc:
+        ctx = build_document_text(doc)
+        if not ctx.text.strip():
+            raise NoTextLayerError(
+                "No extractable text layer (likely a scanned image). "
+                "TrustGate does not OCR untrusted uploads.")
+        return ctx.text
+
+
+def scan_pdf(pdf_bytes: bytes, render_images: bool = True,
+             max_pages: Optional[int] = None) -> SanitizedResult:
+    """The gate. Deterministic end-to-end: bytes -> SanitizedResult."""
+    with _open_checked(pdf_bytes, max_pages=max_pages) as doc:
         ctx = build_document_text(doc)
         if not ctx.text.strip():
             raise NoTextLayerError(

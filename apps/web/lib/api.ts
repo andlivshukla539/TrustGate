@@ -62,6 +62,20 @@ export async function rankPool(
   return res.json();
 }
 
+export async function rankPdfs(
+  jobDescription: string,
+  files: File[],
+  useGate: boolean,
+): Promise<RankResponse> {
+  const fd = new FormData();
+  fd.append('job_description', jobDescription);
+  fd.append('use_gate', String(useGate));
+  for (const file of files) fd.append('files', file);
+  const res = await fetch(`${API}/rank-pdfs`, { method: 'POST', body: fd });
+  if (!res.ok) throw await errorFrom(res, 'PDF ranking failed');
+  return res.json();
+}
+
 /** A generated attack PDF for the taxonomy demos. Deterministic, no LLM cost. */
 export async function getDemoAttack(
   attackType: string,
